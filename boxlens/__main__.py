@@ -20,18 +20,13 @@ def main(argv=None):
     parser.add_argument("dataset", nargs="?", type=Path)
     parser.add_argument("--version", action="version", version=f"BoxLens {__version__}")
     options = parser.parse_args(argv)
-    from PySide6.QtWidgets import QApplication
-    from boxlens.ui.window import MainWindow
+    from boxlens.ctk_ui.window import MainWindow
 
-    app = QApplication.instance() or QApplication(sys.argv[:1])
-    app.setOrganizationName("BoxLens")
-    app.setApplicationName("BoxLens")
-    app.setApplicationDisplayName("框镜 BoxLens")
     window = MainWindow()
-    window.show()
     if options.dataset is not None:
-        window.open_path(options.dataset)
-    return app.exec()
+        window.after(0, lambda: window.open_path(options.dataset))
+    window.mainloop()
+    return 0
 
 
 if __name__ == "__main__":

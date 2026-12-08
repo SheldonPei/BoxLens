@@ -1,6 +1,6 @@
 # 框镜 BoxLens
 
-框镜是 Windows 11 上的本地 YOLO 目标检测工作台。从导入、手工或 AI 标注、质检、批量整理、划分到模型训练，可以在同一个应用中完成。
+框镜是 Windows 11 上的本地 YOLO 目标检测工作台。桌面界面使用 CustomTkinter，并通过 pywinstyles 适配 Windows 窗口外观。从导入、手工或 AI 标注、质检、批量整理、划分到模型训练，可以在同一个应用中完成。
 
 ## 在 Windows 上运行
 
@@ -48,7 +48,7 @@ train/camera-b/0001.jpg,video-b
 
 1. 在 GitHub 新建一个公开仓库，例如 `SheldonPei/BoxLens-Models`。在仓库的 **Releases → Draft a new release** 创建带版本标签的发布，例如 `v1.0.0`。
 2. 把有权分发的 `.pt` / `.onnx` 文件拖到 Release 附件区域并发布。在发布说明里写出模型用途、训练类别、输入尺寸和许可证。应用通过 Release 附件读取文件名、大小与可用的 SHA-256。
-3. 在 BoxLens 里打开「设置 → 常规 → 模型下载」，填写 `SheldonPei/BoxLens-Models` 并保存。去「模型库」读取 Releases、下载模型，再从本地打开用于 AI 标注或训练。 [GitHub 发布操作](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
+3. 在 BoxLens 里打开「设置 → 常规 → 模型仓库」，填写 `SheldonPei/BoxLens-Models` 并保存。去「模型库」读取 Releases、下载模型，再从本地打开用于 AI 标注或训练。 [GitHub 发布操作](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
 
 「设置 → 关于与更新」显示当前版本，默认检查 [BoxLens Releases](https://github.com/SheldonPei/BoxLens/releases)。如发现新版，可打开该版本的 Release 下载页。发布应用时，在 BoxLens 主仓库为相应提交创建标签（如 `v0.2.0`）和 Release，并按需上传 Windows 压缩包。只推送代码或标签不会显示为可下载的正式发布。
 

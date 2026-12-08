@@ -1,0 +1,127 @@
+from pathlib import Path
+import tkinter as tk
+
+from PIL import Image
+import pytest
+
+from boxlens.ctk_ui.common import NumberEntry
+from boxlens.ctk_ui.window import MainWindow
+
+
+@pytest.fixture
+def window(tmp_path: Path, monkeypatch):
+    (tmp_path / "images").mkdir()
+    (tmp_path / "labels").mkdir()
+    (tmp_path / "classes.txt").write_text("工件\n", encoding="utf-8")
+    for index in range(3):
+        Image.new("RGB", (32, 32)).save(tmp_path / "images" / f"{index}.png")
+        (tmp_path / "labels" / f"{index}.txt").write_text("0 0.5 0.5 0.5 0.5\n")
+    try:
+        app = MainWindow(state_root=tmp_path / "app")
+    except tk.TclError as error:
+        if "display" in str(error):
+            pytest.skip(f"Tk display unavailable: {error}")
+        raise
+    try:
+        def unexpected_error(message):
+            pytest.fail(message)
+
+        monkeypatch.setattr(app, "report_error", unexpected_error)
+        app.update()
+        app.open_path(tmp_path)
+        _until(app, lambda: not app.busy)
+        yield app
+    finally:
+        app.destroy()
+
+
+def test_customtkinter_entry_and_split_workflow(window):
+    from customtkinter import CTk, CTkEntry
+
+    app = window
+    assert isinstance(app, CTk)
+    app.show_page("split")
+    page = app.pages["split"]
+    assert all(isinstance(item, CTkEntry) for item in page.ratios)
+    assert isinstance(page.seed, NumberEntry)
+    page.ratios[0].variable.set("78")
+    page.ratios[0]._nudge(1)
+    page.ratios[1].variable.set("11")
+    assert page.ratios[0].value() == 79
+    page.run.invoke()
+    _until(app, lambda: not app.busy)
+    assert {item.split for item in page.plan.entries} == {"train", "val", "test"}
+
+
+def test_batch_chooses_multiple_files_and_previews_only_those(window, monkeypatch):
+    app = window
+    app.show_page("batch")
+    page = app.pages["batch"]
+    monkeypatch.setattr("boxlens.ctk_ui.pages.choose_files", lambda *args: ("0.png", "2.png"))
+    page.pick.invoke()
+    page.run.invoke()
+    _until(app, lambda: not app.busy)
+    assert [change.sample.key for change in page.plan.changes] == ["0.png", "2.png"]
+    assert all(sample.label_path.read_text() for sample in app.dataset.samples)
+
+
+def test_activity_records_success_and_settings_have_all_tabs(window):
+    from customtkinter import CTkTabview
+
+    window.show_activity()
+    window.show_settings()
+    window.update()
+    assert window.activity_table.tree.get_children()
+    tabs, = (child for child in window.settings_window.winfo_children() if isinstance(child, CTkTabview))
+    for name in ("常规", "标注与快捷键", "关于与更新"):
+        assert tabs.tab(name).winfo_exists()
+    assert window.jobs.entries[0][:2] == ("扫描数据集", "已完成")
+
+
+def test_saving_and_confirming_negative_update_the_same_project(window):
+    from boxlens.data import Box
+    from boxlens.state import load_negatives
+
+    window.show_page("annotation")
+    window.geometry("1010x650")
+    window.update()
+    issues = window.annotation.issues
+    panel = window.annotation.workspace.panels["properties"].frame
+    assert issues.winfo_rooty() + issues.winfo_height() <= panel.winfo_rooty() + panel.winfo_height()
+    sample = window.dataset.samples[0]
+    assert window.save_annotation(sample, (Box(0, .5, .5, .35, .4),))
+    _until(window, lambda: not window.busy)
+    assert window.dataset.samples[0].boxes[0].width == .35
+    assert str(.35) in sample.label_path.read_text()
+    assert window.save_annotation(window.dataset.samples[0], ())
+    _until(window, lambda: not window.busy)
+    assert window.review_negative(window.dataset.samples[0], True)
+    _until(window, lambda: not window.busy)
+    assert window.dataset.samples[0].negative
+    assert load_negatives(window._state_dir()) == {sample.key: sample.image_signature}
+
+
+def test_split_parameter_panel_can_be_hidden_and_restored(window):
+    window.show_page("split")
+    page = window.pages["split"]
+    window.update()
+    panel = page.workspace.panels["options"].frame
+    assert panel.winfo_height() >= panel.winfo_reqheight()
+    page.workspace.set_panel("options", "hidden")
+    window.update()
+    assert not page.ratios[0].winfo_ismapped()
+    page.reset_layout()
+    window.update()
+    assert page.ratios[0].winfo_ismapped()
+
+
+def _until(app, condition):
+    import time
+
+    stop = time.monotonic() + 10
+    while time.monotonic() < stop:
+        app.update()
+        if condition():
+            return
+        time.sleep(.015)
+    raise AssertionError("BoxLens job did not finish")

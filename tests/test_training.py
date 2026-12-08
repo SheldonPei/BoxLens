@@ -97,63 +97,6 @@ def test_cancel_stops_an_isolated_worker(tmp_path, monkeypatch):
     assert len(list(options.output.glob("train-*"))) == 1
 
 
-def test_training_page_uses_checkpoint_trust_and_advances_progress(tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QApplication
-    import boxlens.ui.training as gui
-    from boxlens.training import TrainingResult
-
-    app = QApplication.instance() or QApplication([])
-    events = []
-
-    class Host:
-        busy = False
-
-        def confirm_checkpoint(self, path):
-            events.append(("trust", path))
-            return True
-
-        def start_job(self, title, work, callback, *, notify=False, blocking=True):
-            events.append(("job", title, notify, blocking))
-            callback(work(lambda *_: None, lambda: False))
-            return True
-
-        def notice(self, message):
-            events.append(("notice", message))
-
-        def report_error(self, message):
-            pytest.fail(message)
-
-    options = local_data(tmp_path)
-    best = options.output / "best.pt"
-    best.touch()
-
-    def fake_run(selected, *, progress, cancelled):
-        assert selected.data == options.data
-        assert selected.weights == options.weights
-        progress(1, selected.epochs, "mAP50 0.50")
-        app.processEvents()
-        return TrainingResult(options.output, 1, best, None, None)
-
-    monkeypatch.setattr(gui, "train_detector", fake_run)
-    page = gui.TrainingPage(Host())
-    page.set_dataset(scan_dataset(options.data))
-    page.set_weights(options.weights)
-    page.output_path.setText(str(options.output))
-    page.run_button.click()
-    app.processEvents()
-
-    assert [event[0] for event in events] == ["trust", "job", "notice"]
-    assert events[1][2:] == (True, False)
-    assert page.open_output.isEnabled()
-    assert page.progress.value() == 1
-    assert page.epoch_counter.text() == "1 / 100"
-    assert "mAP50 0.50" in page.activity.toPlainText()
-    assert page.run_button.isEnabled()
-    page.host.busy = True
-    page.run_button.click()
-    assert [event[0] for event in events] == ["trust", "job", "notice", "notice"]
-
-
 @pytest.mark.skipif(os.environ.get("BOXLENS_REAL_TRAINING") != "1", reason="Opt-in CPU training integration test")
 def test_real_cpu_training_writes_checkpoint_and_results(tmp_path, monkeypatch):
     monkeypatch.setenv("YOLO_OFFLINE", "true")

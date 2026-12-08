@@ -8,7 +8,8 @@ try {
         throw 'Create .venv and install BoxLens with the dev extra first.'
     }
     $Distribution = 'dist'
-    $BuildArgs = @('-m', 'PyInstaller', '--noconfirm', '--windowed', '--onedir', '--name', 'BoxLens')
+    $BuildArgs = @('-m', 'PyInstaller', '--noconfirm', '--windowed', '--onedir', '--name', 'BoxLens',
+                   '--collect-data', 'customtkinter', '--hidden-import', 'pystray._win32')
     if ($IncludeAI) {
         $env:YOLO_OFFLINE = 'true'
         $env:YOLO_AUTOINSTALL = 'false'

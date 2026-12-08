@@ -4,17 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "boxlens"
-version = "0.2.0"
+version = "0.3.0"
 description = "A Windows toolkit for local YOLO detection datasets"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 dependencies = [
-    "PySide6-Essentials>=6.8,<7",
+    "customtkinter>=6,<7",
     "Pillow>=10.4,<13",
     "PyYAML>=6.0.2,<7",
     "packaging>=23",
     "pywinstyles==1.8; sys_platform == 'win32'",
+    "pystray>=0.19.5,<1; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
