@@ -6,14 +6,14 @@ import csv
 from collections import Counter
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QGridLayout, QLineEdit, QMessageBox, QSpinBox, QWidget,
-)
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtWidgets import QComboBox, QDialog, QFileDialog, QGridLayout, QLineEdit, QSpinBox, QWidget
 
 from ..operations import plan_batch
 from ..split import SPLITS, load_groups, plan_split
+from .annotation import DockWorkspace
 from .common import ISSUE_NAMES, SPLIT_NAMES, Page, button, card, checkbox, column, row, table, text_label
+from .selection import FileSelectionDialog
 
 
 class OverviewPage(Page):
@@ -26,7 +26,7 @@ class OverviewPage(Page):
         empty_content = column(self.empty, margins=(24, 24, 24, 24), spacing=12)
         empty_content.addWidget(text_label("打开 YOLO 数据集", "section"))
         empty_content.addWidget(text_label(
-            "选择含 data.yaml 的项目，或包含 images、labels 和 classes.txt 的文件夹。", "muted", wrap=True
+            "选择 data.yaml，或打开含 images 和 classes.txt 的文件夹。", "muted", wrap=True
         ))
         choose = row()
         choose.addWidget(button("选择文件夹", host.choose_folder, "primary"))
@@ -58,6 +58,7 @@ class OverviewPage(Page):
         stats_header.addStretch()
         stats_header.addWidget(button("查看标注", lambda: host.show_page("annotation")))
         stats_header.addWidget(button("查看质检", lambda: host.show_page("quality")))
+        stats_header.addWidget(button("训练模型", lambda: host.show_page("training")))
         content.addLayout(stats_header)
         self.class_view, self.classes = table(("类别", "图片数", "框数"))
         content.addWidget(self.class_view, 1)
@@ -97,6 +98,8 @@ class QualityPage(Page):
         self.visible_issues = []
         self.scan_button = button("重新扫描", self.scan, "primary")
         self.export_button = button("导出 CSV", self.export)
+        panels = button("面板")
+        self.header.addWidget(panels)
         for control in (self.scan_button, self.export_button):
             control.setEnabled(False)
             self.header.addWidget(control)
@@ -120,7 +123,16 @@ class QualityPage(Page):
         self.view.setColumnWidth(3, 245)
         self.view.doubleClicked.connect(lambda: self._jump())
         self.view.selectionModel().currentChanged.connect(self._set_open)
-        self.body.addWidget(self.view, 1)
+        self.issue_details = text_label("在列表中选中一条问题以查看详情。", "muted", wrap=True)
+        details = card()
+        detail_layout = column(details, margins=(12, 10, 12, 10))
+        detail_layout.addWidget(self.issue_details)
+        detail_layout.addStretch()
+        docking = DockWorkspace(host.settings, "quality/workspace")
+        docking.setCentralWidget(self.view)
+        docking.add_panel("issueDetails", "问题详情", details, Qt.DockWidgetArea.RightDockWidgetArea, 230)
+        panels.setMenu(docking.panel_menu(panels))
+        self.body.addWidget(docking, 1)
         self.count = text_label("打开数据集后可查看质检结果。", "caption")
         self.body.addWidget(self.count)
 
@@ -148,7 +160,13 @@ class QualityPage(Page):
 
     def _set_open(self, *_):
         index = self.view.currentIndex()
-        self.open_issue.setEnabled(index.isValid() and bool(self.visible_issues[index.row()].sample_key))
+        issue = self.visible_issues[index.row()] if index.isValid() else None
+        self.open_issue.setEnabled(issue is not None and bool(issue.sample_key))
+        self.issue_details.setText(
+            f"{ISSUE_NAMES.get(issue.code, issue.code)}\n\n{issue.message}" if issue else
+            "在列表中选中一条问题以查看详情。"
+        )
+        self.issue_details.setToolTip(issue.path if issue else "")
 
     def _jump(self):
         index = self.view.currentIndex()
@@ -203,7 +221,10 @@ class BatchPage(Page):
         super().__init__("批量操作")
         self.host = host
         self.dataset = None
+        self.selected_files = ()
         self.plan = None
+        panels = button("面板")
+        self.header.addWidget(panels)
         self.header.addWidget(button("操作历史", host.show_history))
         parameters = card()
         fields = QGridLayout(parameters)
@@ -214,8 +235,9 @@ class BatchPage(Page):
         for key, name in ACTIONS:
             self.action.addItem(name, key)
         self.scope = QComboBox()
-        self.scope.addItem("整个数据集", False)
-        self.scope.addItem("标注页当前筛选", True)
+        self.scope.addItem("整个数据集", "all")
+        self.scope.addItem("标注页当前筛选", "filtered")
+        self.scope.addItem("自选文件", "selected")
         self.source_class, self.target_class = QComboBox(), QComboBox()
         self.new_name, self.order = QLineEdit(), QLineEdit()
         self.order.setPlaceholderText("例如 2, 0, 1")
@@ -234,9 +256,11 @@ class BatchPage(Page):
             signal.connect(self._changed)
         fields.setColumnStretch(1, 1)
         fields.setColumnStretch(3, 1)
-        self.body.addWidget(parameters)
+        self.file_picker = button("选择多个文件…", self.choose_files)
+        fields.addWidget(self.file_picker, 3, 0, 1, 2)
+        self.selection_count = text_label("", "muted")
+        fields.addWidget(self.selection_count, 3, 2, 1, 2)
         self.info = text_label("", "muted", wrap=True)
-        self.body.addWidget(self.info)
         actions = row()
         self.preview_button = button("生成预览", self.preview, "primary")
         self.write_button = button("就地应用…", lambda: self._apply(True), "danger")
@@ -245,15 +269,28 @@ class BatchPage(Page):
         actions.addStretch()
         actions.addWidget(self.write_button)
         actions.addWidget(self.copy_button)
-        self.body.addLayout(actions)
         self.preview_view, self.preview_model = table(("图片", "原框数", "新框数", "计划变更"))
         self.preview_view.setColumnWidth(1, 72)
         self.preview_view.setColumnWidth(2, 72)
         self.preview_view.setColumnWidth(3, 225)
-        self.body.addWidget(self.preview_view, 1)
+        docking = DockWorkspace(getattr(host, "settings", QSettings("BoxLens", "BoxLens")), "batch/workspace")
+        preview_panel = QWidget()
+        preview = column(preview_panel)
+        preview.addWidget(self.info)
+        preview.addLayout(actions)
+        preview.addWidget(self.preview_view, 1)
+        docking.setCentralWidget(preview_panel)
+        docking.add_panel("batchOptions", "操作范围与参数", parameters, Qt.DockWidgetArea.TopDockWidgetArea, 300)
+        panels.setMenu(docking.panel_menu(panels))
+        self.body.addWidget(docking, 1)
         self._changed()
 
     def set_dataset(self, dataset):
+        if self.dataset is None or self.dataset.source != dataset.source:
+            self.selected_files = ()
+        else:
+            checked = set(self.selected_files)
+            self.selected_files = tuple(sample.key for sample in dataset.samples if sample.key in checked)
         self.dataset = dataset
         for combo in (self.source_class, self.target_class):
             combo.blockSignals(True)
@@ -263,6 +300,19 @@ class BatchPage(Page):
             combo.blockSignals(False)
         if self.target_class.count() > 1:
             self.target_class.setCurrentIndex(1)
+        self._changed()
+
+    def choose_files(self):
+        dialog = FileSelectionDialog(self, self.dataset.samples, self.selected_files)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.set_selected_files(dialog.selected_keys())
+
+    def set_selected_files(self, keys):
+        if self.dataset is None or self.action.currentData() in GLOBAL_ACTIONS:
+            return
+        checked = set(keys)
+        self.selected_files = tuple(sample.key for sample in self.dataset.samples if sample.key in checked)
+        self.scope.setCurrentIndex(self.scope.findData("selected"))
         self._changed()
 
     def _changed(self, *_):
@@ -279,9 +329,14 @@ class BatchPage(Page):
         self.scope.setEnabled(not global_action)
         if global_action:
             self.scope.setCurrentIndex(0)
+        self.file_picker.setVisible(not global_action)
+        self.file_picker.setEnabled(self.dataset is not None)
+        self.selection_count.setVisible(not global_action)
+        self.selection_count.setText(f"自选 {len(self.selected_files):,} 张")
         self.plan = None
         self.preview_model.set_rows([])
-        self.preview_button.setEnabled(self.dataset is not None)
+        self.preview_button.setEnabled(self.dataset is not None and
+                                       (self.scope.currentData() != "selected" or bool(self.selected_files)))
         self.copy_button.setEnabled(False)
         self.write_button.setEnabled(False)
         self.info.setText(
@@ -293,7 +348,11 @@ class BatchPage(Page):
     def preview(self):
         action = self.action.currentData()
         dataset = self.dataset
-        scope = tuple(self.host.annotation.visible_keys) if self.scope.currentData() else None
+        scopes = {"all": None, "filtered": tuple(self.host.annotation.visible_keys), "selected": self.selected_files}
+        scope = scopes[self.scope.currentData()]
+        if scope == ():
+            self.host.notice("当前操作范围没有已选图片。")
+            return
         source, target = self.source_class.currentData(), self.target_class.currentData()
         order, name = None, self.new_name.text().strip()
         if action == "reorder_classes":
@@ -329,6 +388,8 @@ class SplitPage(Page):
         self.host = host
         self.dataset = None
         self.plan = None
+        panels = button("面板")
+        self.header.addWidget(panels)
         inputs = card()
         layout = column(inputs, margins=(14, 12, 14, 12), spacing=9)
         values = row()
@@ -365,7 +426,6 @@ class SplitPage(Page):
         group.addWidget(button("清除", self.group_path.clear))
         layout.addLayout(group)
         layout.addWidget(self.include_unreviewed)
-        self.body.addWidget(inputs)
 
         actions = row()
         self.preview_button = button("生成划分预览", self.preview, "primary")
@@ -374,15 +434,22 @@ class SplitPage(Page):
         actions.addWidget(self.preview_button)
         actions.addStretch()
         actions.addWidget(self.export_button)
-        self.body.addLayout(actions)
         self.caption = text_label("", "muted", wrap=True)
-        self.body.addWidget(self.caption)
         self.summary_view, self.summary = table(("集合", "图片数", "占比", "框数", "覆盖类别", "已确认负样本"), stretch=4)
         self.summary_view.setMaximumHeight(139)
-        self.body.addWidget(self.summary_view)
         self.files_view, self.files = table(("图片", "集合", "组标识 / 排除原因"))
         self.files_view.setColumnWidth(2, 215)
-        self.body.addWidget(self.files_view, 1)
+        preview_panel = QWidget()
+        previews = column(preview_panel)
+        previews.addLayout(actions)
+        previews.addWidget(self.caption)
+        previews.addWidget(self.summary_view)
+        previews.addWidget(self.files_view, 1)
+        docking = DockWorkspace(host.settings, "split/workspace")
+        docking.setCentralWidget(preview_panel)
+        docking.add_panel("splitOptions", "划分参数", inputs, Qt.DockWidgetArea.TopDockWidgetArea, 300)
+        panels.setMenu(docking.panel_menu(panels))
+        self.body.addWidget(docking, 1)
         self._invalidate()
 
     def set_dataset(self, dataset):

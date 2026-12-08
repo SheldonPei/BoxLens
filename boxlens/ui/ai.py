@@ -8,13 +8,15 @@ from pathlib import Path
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
-    QHeaderView, QLineEdit, QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QWidget,
+    QHeaderView, QLineEdit, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QWidget,
 )
 
 from ..inference import map_predictions, predict_dataset, propose_mapping
 from ..operations import plan_predictions
+from .annotation import DockWorkspace
 from .canvas import Canvas
 from .common import Page, button, card, checkbox, column, row, table, text_label
+from .selection import FileSelectionDialog
 
 
 class MappingDialog(QDialog):
@@ -58,7 +60,11 @@ class AIPage(Page):
         self.dataset = None
         self.result = None
         self.mapping = {}
+        self.selected_files = ()
+        self.result_files = None
         self.predict_button = button("运行预测", self.predict, "primary")
+        panels = button("面板")
+        self.header.addWidget(panels)
         self.header.addWidget(self.predict_button)
         self.model_file = QLineEdit()
         self.model_file.setReadOnly(True)
@@ -85,11 +91,14 @@ class AIPage(Page):
         self.scope.addItem("待标注图片", "unlabeled")
         self.scope.addItem("标注页当前筛选", "filter")
         self.scope.addItem("整个数据集", "all")
+        self.scope.addItem("自选文件", "selected")
         self.scope.currentIndexChanged.connect(self._reset)
         for name, control in (("范围", self.scope), ("置信度", self.confidence),
                               ("IoU", self.iou), ("推理尺寸", self.image_size)):
             options.addWidget(text_label(name))
             options.addWidget(control)
+        self.select_files = button("选择图片…", self.choose_files)
+        options.addWidget(self.select_files)
         options.addStretch()
         config.addLayout(options)
         self.body.addWidget(controls)
@@ -103,18 +112,16 @@ class AIPage(Page):
         review.addWidget(self.preview_button)
         self.body.addLayout(review)
 
-        display = QSplitter(Qt.Orientation.Horizontal)
-        display.setChildrenCollapsible(False)
+        display = DockWorkspace(host.settings, "ai/workspace")
         self.samples, self.sample_model = table(("预测图片", "候选框"))
         self.samples.setColumnWidth(1, 68)
         self.samples.selectionModel().currentChanged.connect(self._sample_selected)
-        display.addWidget(self.samples)
         self.canvas = Canvas(read_only=True)
-        display.addWidget(self.canvas)
+        display.setCentralWidget(self.canvas)
+        display.add_panel("aiSamples", "预测图片", self.samples, Qt.DockWidgetArea.LeftDockWidgetArea, 232)
         candidates = card()
         candidates.setMinimumWidth(166)
         candidate_layout = column(candidates, margins=(8, 8, 8, 8), spacing=6)
-        candidate_layout.addWidget(text_label("候选框", "section"))
         self.candidate_table = QTableWidget(0, 2)
         self.candidate_table.setHorizontalHeaderLabels(["采用 · 类别", "置信度"])
         self.candidate_table.setAccessibleName("当前图片的候选框")
@@ -125,20 +132,19 @@ class AIPage(Page):
         self.candidate_table.setColumnWidth(1, 68)
         self.candidate_table.itemChanged.connect(self._choose_candidate)
         candidate_layout.addWidget(self.candidate_table, 1)
-        display.addWidget(candidates)
-        display.setStretchFactor(0, 0)
-        display.setStretchFactor(1, 1)
-        display.setStretchFactor(2, 0)
-        display.setSizes([222, 560, 214])
+        display.add_panel("aiCandidates", "候选框", candidates, Qt.DockWidgetArea.RightDockWidgetArea, 213)
+        panels.setMenu(display.panel_menu(panels))
         self.body.addWidget(display, 1)
         apply_options = row()
         self.append = checkbox("为已有标签追加候选框")
         self.append.setToolTip("保留人工框，按同类别重叠阈值过滤重复候选。")
         self.one = checkbox("仅预览当前图片")
+        self.choose_results = button("选择要写入的图片…", self.choose_result_files)
         self.show_manual = checkbox("显示现有标注", True)
         self.show_manual.toggled.connect(self._sample_selected)
         apply_options.addWidget(self.append)
         apply_options.addWidget(self.one)
+        apply_options.addWidget(self.choose_results)
         apply_options.addStretch()
         apply_options.addWidget(self.show_manual)
         apply_options.addWidget(button("适应窗口", self.canvas.fit))
@@ -156,11 +162,17 @@ class AIPage(Page):
         return field
 
     def set_dataset(self, dataset):
+        if self.dataset is None or self.dataset.source != dataset.source:
+            self.selected_files = ()
+        else:
+            selected = set(self.selected_files)
+            self.selected_files = tuple(sample.key for sample in dataset.samples if sample.key in selected)
         self.dataset = dataset
         self._reset()
 
     def _reset(self, *_):
         self.result = None
+        self.result_files = None
         self.mapping = {}
         self.rejected = {}
         self.sample_model.set_rows([])
@@ -168,7 +180,12 @@ class AIPage(Page):
         self.canvas.set_image(None)
         self.mapping_button.setEnabled(False)
         self.preview_button.setEnabled(False)
-        self.predict_button.setEnabled(self.dataset is not None and bool(self.model_file.text()))
+        self.choose_results.setEnabled(False)
+        self.choose_results.setText("选择要写入的图片…")
+        self.select_files.setEnabled(self.dataset is not None)
+        self.select_files.setText(f"选择图片（{len(self.selected_files):,}）…" if self.selected_files else "选择图片…")
+        self.predict_button.setEnabled(self.dataset is not None and bool(self.model_file.text()) and
+                                       (self.scope.currentData() != "selected" or bool(self.selected_files)))
         if not self.dataset:
             self.caption.setText("打开数据集后可运行本地模型。")
         else:
@@ -177,10 +194,36 @@ class AIPage(Page):
     def choose_model(self):
         value, _ = QFileDialog.getOpenFileName(self, "导入本地 YOLO Detection 模型", "", "YOLO 模型 (*.pt *.onnx)")
         if value:
-            self.model_file.setText(value)
-            self.model_file.setToolTip(value)
+            self.set_model(value)
+
+    def set_model(self, path):
+        self.model_file.setText(str(path))
+        self.model_file.setToolTip(str(path))
+
+    def choose_files(self):
+        if self.dataset is None:
+            return
+        dialog = FileSelectionDialog(self, self.dataset.samples, self.selected_files)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.selected_files = dialog.selected_keys()
+            self.scope.setCurrentIndex(self.scope.findData("selected"))
+            self._reset()
+
+    def choose_result_files(self):
+        if self.result is None:
+            return
+        candidates = [item.sample for item in self.result.predictions if item.boxes]
+        checked = self.result_files if self.result_files is not None else tuple(sample.key for sample in candidates)
+        dialog = FileSelectionDialog(self, candidates, checked)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.result_files = set(dialog.selected_keys())
+            self.one.setChecked(False)
+            self.choose_results.setText(f"选择要写入的图片（{len(self.result_files):,}）…")
 
     def predict(self):
+        if self.host.busy:
+            self.host.notice("另一个任务正在运行。可在任务中心查看进度。")
+            return
         path = Path(self.model_file.text())
         if path.suffix.casefold() == ".pt" and not self.host.confirm_checkpoint(path):
             return
@@ -192,19 +235,26 @@ class AIPage(Page):
         elif scope == "filter":
             keys = self.host.annotation.visible_keys
             samples = tuple(sample for sample in samples if sample.key in keys)
+        elif scope == "selected":
+            selected = set(self.selected_files)
+            samples = tuple(sample for sample in samples if sample.key in selected)
         if not samples:
             self.host.notice("当前范围没有可预测的图片。")
             return
         self.host.start_job("运行本地模型", lambda progress, cancelled:
-                            predict_dataset(path, samples, **options, progress=progress, cancelled=cancelled), self._show_results)
+                            predict_dataset(path, samples, **options, progress=progress, cancelled=cancelled),
+                            self._show_results, notify=True)
 
     def _show_results(self, result):
         self.result = result
+        self.result_files = None
+        self.choose_results.setText("选择要写入的图片…")
         self.rejected.clear()
         self.mapping = propose_mapping(result.model_classes, self.dataset.classes)
         self.sample_model.set_rows((item.sample.key, len(item.boxes)) for item in result.predictions)
         self.mapping_button.setEnabled(bool(result.model_classes))
         self.preview_button.setEnabled(any(item.boxes for item in result.predictions))
+        self.choose_results.setEnabled(self.preview_button.isEnabled())
         if result.predictions:
             self.samples.setCurrentIndex(self.sample_model.index(0, 0))
         self._caption()
@@ -270,6 +320,13 @@ class AIPage(Page):
                 self.host.notice("先选择要应用候选框的图片。")
                 return
             result = replace(result, predictions=(result.predictions[index.row()],))
+        elif self.result_files is not None:
+            result = replace(result, predictions=tuple(
+                item for item in result.predictions if item.sample.key in self.result_files
+            ))
+            if not result.predictions:
+                self.host.notice("请先勾选要写入的图片。")
+                return
         candidates = []
         for item in result.predictions:
             ignored = self.rejected.get(item.sample.key, set())

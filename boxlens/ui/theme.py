@@ -36,6 +36,7 @@ GLYPHS = {
     "overview": "\ue80f", "annotation": "\ue70f", "quality": "\ue9d5",
     "batch": "\ue8fd", "split": "\ue8f1", "ai": "\ue946", "folder": "\ue838",
     "history": "\ue81c", "menu": "\ue700", "theme": "\ue713",
+    "training": "\ue9d9", "models": "\ue8b7",
 }
 
 
@@ -168,7 +169,7 @@ class Theme:
 def stylesheet(c: Colors, contrast: bool) -> str:
     select_text = c.on_accent if contrast else c.text
     return f"""
-    QMainWindow, #shell, #rail {{ background: {c.base}; color: {c.text}; }}
+    QMainWindow, QDialog, #shell, #rail {{ background: {c.base}; color: {c.text}; }}
     QWidget {{ color: {c.text}; font-size: 14px; }}
     QLabel {{ background: transparent; }}
     QLabel[role="brand"] {{ font-weight: 650; font-size: 15px; }}
@@ -180,15 +181,15 @@ def stylesheet(c: Colors, contrast: bool) -> str:
     QLabel[role="error"] {{ color: {c.error}; }}
     QLabel[role="success"] {{ color: {c.success}; }}
     QLabel[role="warning"] {{ color: {c.warning}; }}
-    QFrame[role="card"] {{ background: {c.panel}; border: 1px solid {c.border}; border-radius: 8px; }}
+    QFrame[role="card"] {{ background: {c.panel}; border: 0; border-radius: 9px; }}
     QFrame[role="separator"] {{ background: {c.border}; }}
     QPushButton, QToolButton {{
-        background: {c.panel}; border: 1px solid {c.border}; border-bottom-color: {c.edge};
-        border-radius: 4px; padding: 5px 12px; min-height: 21px;
+        background: {c.hover}; border: 1px solid transparent;
+        border-radius: 6px; padding: 5px 12px; min-height: 22px;
     }}
-    QPushButton:hover, QToolButton:hover {{ background: {c.hover}; }}
+    QPushButton:hover, QToolButton:hover {{ background: {c.selected}; }}
     QPushButton:pressed, QToolButton:pressed, QPushButton:checked {{ background: {c.selected}; color: {select_text}; }}
-    QPushButton:disabled, QToolButton:disabled {{ color: {c.muted}; border-color: {c.border}; }}
+    QPushButton:disabled, QToolButton:disabled {{ color: {c.muted}; background: transparent; }}
     QPushButton:focus, QToolButton:focus, QLineEdit:focus, QComboBox:focus,
     QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus {{ border: 1px solid {c.accent}; }}
     QPushButton[role="primary"] {{
@@ -197,7 +198,8 @@ def stylesheet(c: Colors, contrast: bool) -> str:
     QPushButton[role="primary"]:hover {{ border-color: {c.text}; }}
     QPushButton[role="primary"]:focus {{ border: 2px solid {c.text}; padding: 4px 11px; }}
     QPushButton[role="primary"]:disabled {{ background: {c.hover}; color: {c.muted}; border-color: {c.border}; }}
-    QPushButton[role="danger"] {{ color: {c.error}; }}
+    QPushButton[role="danger"] {{ color: {c.error}; background: transparent; }}
+    QPushButton[role="danger"]:hover {{ background: {c.selected}; }}
     QPushButton[role="nav"] {{
         text-align: left; padding: 6px 10px 6px 14px; min-height: 23px;
         border: 1px solid transparent; border-radius: 4px; background: transparent;
@@ -209,7 +211,7 @@ def stylesheet(c: Colors, contrast: bool) -> str:
     QPushButton[role="flat"]:hover, QToolButton[role="flat"]:hover {{ background: {c.hover}; }}
     QPushButton[role="flat"]:focus, QToolButton[role="flat"]:focus {{ border-color: {c.accent}; }}
     QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {{
-        background: {c.panel}; border: 1px solid {c.edge}; border-radius: 4px;
+        background: {c.panel}; border: 1px solid {c.border}; border-radius: 6px;
         padding: 5px 8px; min-height: 21px; selection-background-color: {c.accent}; selection-color: {c.on_accent};
     }}
     QComboBox {{ padding-right: 20px; }}
@@ -222,7 +224,7 @@ def stylesheet(c: Colors, contrast: bool) -> str:
     QMenu::item:selected {{ background: {c.selected}; color: {select_text}; }}
     QTableView, QListView {{
         background: {c.panel}; alternate-background-color: {c.base}; gridline-color: {c.border};
-        border: 1px solid {c.border}; border-radius: 6px;
+        border: 1px solid transparent; border-radius: 6px;
         selection-background-color: {c.selected}; selection-color: {select_text};
     }}
     QTableView:focus, QListView:focus {{ border-color: {c.accent}; }}
@@ -231,11 +233,20 @@ def stylesheet(c: Colors, contrast: bool) -> str:
         background: {c.panel}; color: {c.muted}; border: 0; border-bottom: 1px solid {c.border};
         padding: 5px 8px; font-weight: 600;
     }}
-    QSplitter::handle {{ background: {c.border}; }}
+    QSplitter::handle {{ background: transparent; }}
+    QSplitter::handle:hover {{ background: {c.selected}; }}
+    QDockWidget {{ color: {c.text}; }}
+    QDockWidget::title {{ background: {c.hover}; padding: 6px 8px; }}
+    QDockWidget::close-button, QDockWidget::float-button {{ border: 0; background: transparent; }}
+    QDockWidget::close-button:hover, QDockWidget::float-button:hover {{ background: {c.selected}; }}
+    QTabWidget::pane {{ border: 0; }}
+    QTabBar::tab {{ background: {c.base}; color: {c.muted}; padding: 9px 14px; border-bottom: 2px solid transparent; }}
+    QTabBar::tab:hover {{ background: {c.hover}; }}
+    QTabBar::tab:selected {{ color: {c.text}; border-bottom-color: {c.accent}; font-weight: 600; }}
     QCheckBox {{ spacing: 7px; padding: 3px; }}
     QCheckBox:focus {{ border: 1px solid {c.accent}; border-radius: 4px; padding: 2px; }}
-    QProgressBar {{ background: {c.hover}; border: 0; border-radius: 3px; max-height: 6px; }}
-    QProgressBar::chunk {{ background: {c.accent}; border-radius: 3px; }}
+    QProgressBar {{ background: {c.border}; border: 0; border-radius: 4px; min-height: 8px; max-height: 8px; }}
+    QProgressBar::chunk {{ background: {c.accent}; border-radius: 4px; }}
     QToolTip {{ color: {c.text}; background: {c.panel}; border: 1px solid {c.edge}; padding: 4px; }}
     QScrollBar:vertical {{ background: {c.base}; width: 10px; }}
     QScrollBar:horizontal {{ background: {c.base}; height: 10px; }}

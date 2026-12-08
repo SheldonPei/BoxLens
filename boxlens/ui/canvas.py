@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QImageReader, QPainter, QPen, QPixmap
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImageReader, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import QFrame, QGraphicsScene, QGraphicsView
 
 from ..data import Box
+from .annotation_preferences import CanvasStyle
 
 
 BOX_COLORS = ("#60cdff", "#7be477", "#ffe06b", "#ffa6d6", "#ffb583", "#bdb1ff", "#52e4cb")
@@ -20,7 +21,6 @@ class Canvas(QGraphicsView):
         super().__init__()
         self.setScene(QGraphicsScene(self))
         self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setBackgroundBrush(QColor("#171a1e"))
         self.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
@@ -40,6 +40,18 @@ class Canvas(QGraphicsView):
         self.space = False
         self.drag = None
         self.preview = None
+        self.appearance = CanvasStyle()
+        self.pointer = None
+        self.set_empty_message("运行模型后，选择图片查看预测框。" if read_only else "打开数据集后可查看和绘制标注。")
+
+    def set_empty_message(self, message):
+        self.empty_message = message
+        self.setAccessibleDescription(message)
+        self.viewport().update()
+
+    def apply_settings(self, settings):
+        self.appearance = CanvasStyle.read(settings)
+        self.viewport().update()
 
     @property
     def has_image(self):
@@ -51,6 +63,7 @@ class Canvas(QGraphicsView):
         self.classes = tuple(classes)
         self.boxes, self.candidates, self.selected = (), (), -1
         self.drag, self.preview = None, None
+        self.pointer = None
         if path is not None:
             reader = QImageReader(str(path))
             reader.setAutoTransform(True)
@@ -92,6 +105,8 @@ class Canvas(QGraphicsView):
         if self.has_image:
             self.resetTransform()
             self.fitInView(self.image_rect, Qt.AspectRatioMode.KeepAspectRatio)
+        else:
+            self.resetTransform()
         self.viewport().update()
 
     def resizeEvent(self, event):
@@ -166,6 +181,9 @@ class Canvas(QGraphicsView):
             self.drag = ("move", index, scene_point, self._rect(self.boxes[index]))
 
     def mouseMoveEvent(self, event):
+        if self.has_image and self.appearance.crosshair:
+            self.pointer = event.position().toPoint()
+            self.viewport().update()
         if self.drag:
             self._drag_to(event.position().toPoint())
             return
@@ -233,8 +251,31 @@ class Canvas(QGraphicsView):
         self.space = False
         super().focusOutEvent(event)
 
+    def viewportEvent(self, event):
+        if event.type() == QEvent.Type.Leave:
+            self.pointer = None
+            self.viewport().update()
+        return super().viewportEvent(event)
+
+    def drawBackground(self, painter, rect):
+        painter.fillRect(rect, self.window().palette().color(QPalette.ColorRole.Window))
+
     def drawForeground(self, painter, rect):
-        if not self.has_image or self.hidden:
+        if not self.has_image:
+            self._empty_state(painter)
+            return
+        if self.appearance.crosshair and self.pointer is not None:
+            point = self.mapToScene(self.pointer)
+            if self.image_rect.contains(point) and not (self.drag and self.drag[0] == "pan"):
+                painter.save()
+                for shade, width in ((QColor(0, 0, 0, 120), 2.5), (QColor(255, 255, 255, 210), 1)):
+                    pen = QPen(shade, width)
+                    pen.setCosmetic(True)
+                    painter.setPen(pen)
+                    painter.drawLine(QPointF(0, point.y()), QPointF(self.image_rect.width(), point.y()))
+                    painter.drawLine(QPointF(point.x(), 0), QPointF(point.x(), self.image_rect.height()))
+                painter.restore()
+        if self.hidden:
             return
         scale = max(self.transform().m11(), .001)
         if self.preview:
@@ -252,15 +293,38 @@ class Canvas(QGraphicsView):
         if self.preview:
             self._overlay(painter, preview_rect, class_id, self.classes[class_id], scale, True)
 
+    def _empty_state(self, painter):
+        painter.save()
+        painter.resetTransform()
+        bounds = QRectF(self.viewport().rect())
+        center = bounds.center()
+        badge = QRectF(center.x() - 26, center.y() - 40, 52, 42)
+        palette = self.window().palette()
+        accent = palette.color(QPalette.ColorRole.Highlight)
+        tint = QColor(accent)
+        tint.setAlpha(16)
+        painter.setBrush(tint)
+        painter.setPen(QPen(accent, 1.6))
+        painter.drawRoundedRect(badge, 6, 6)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPolyline([badge.topLeft() + QPointF(x, y) for x, y in ((7, 32), (18, 20), (26, 27), (35, 17), (45, 31))])
+        painter.drawEllipse(badge.topLeft() + QPointF(15, 11), 3, 3)
+        painter.setPen(palette.color(QPalette.ColorRole.WindowText))
+        message = QRectF(bounds.left() + 8, badge.bottom() + 12, bounds.width() - 16, 68)
+        painter.drawText(message, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
+                         self.empty_message)
+        painter.restore()
+
     def _overlay(self, painter, rect, class_id, name, scale, selected=False, candidate=False):
         color = QColor(BOX_COLORS[class_id % len(BOX_COLORS)])
         painter.save()
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        outline = QPen(QColor("#171a1e"), 5 if selected else 3.5)
+        width = self.appearance.line_width + (1 if selected else 0)
+        outline = QPen(QColor("#171a1e"), width + 1.5)
         outline.setCosmetic(True)
         painter.setPen(outline)
         painter.drawRect(rect)
-        inside = QPen(color, 2.5 if selected else 1.5)
+        inside = QPen(color, width)
         inside.setCosmetic(True)
         if candidate:
             inside.setStyle(Qt.PenStyle.DashLine)
@@ -272,14 +336,20 @@ class Canvas(QGraphicsView):
             for corner in self._corners(rect):
                 painter.drawRect(QRectF(corner.x() - size, corner.y() - size, size * 2, size * 2))
         if selected or candidate or self.read_only or rect.width() * scale > 35:
+            screen_rect = painter.worldTransform().mapRect(rect)
+            painter.resetTransform()
             font = QFont(painter.font())
-            font.setPixelSize(max(1, round(12 / scale)))
+            font.setPixelSize(self.appearance.label_size)
             painter.setFont(font)
-            width = painter.fontMetrics().horizontalAdvance(name) + 8 / scale
-            height = painter.fontMetrics().height() + 3 / scale
-            top = rect.top() - height if rect.top() >= height else rect.top()
-            label = QRectF(rect.left(), top, width, height)
-            painter.fillRect(label, color)
-            painter.setPen(QColor("#151515"))
-            painter.drawText(label, Qt.AlignmentFlag.AlignCenter, name)
+            metrics = QFontMetricsF(font)
+            width = min(self.viewport().width(), metrics.horizontalAdvance(name) + 10)
+            height = metrics.height() + 4
+            left = min(max(0, screen_rect.left()), self.viewport().width() - width)
+            top = screen_rect.top() - height if screen_rect.top() >= height else screen_rect.top()
+            label = QRectF(left, top, width, height)
+            background = QColor(self.appearance.background)
+            background.setAlphaF(self.appearance.opacity / 100)
+            painter.fillRect(label, background)
+            painter.setPen(QColor(self.appearance.text_color))
+            painter.drawText(label, Qt.AlignmentFlag.AlignCenter, metrics.elidedText(name, Qt.TextElideMode.ElideRight, width - 8))
         painter.restore()

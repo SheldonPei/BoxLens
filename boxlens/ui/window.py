@@ -5,21 +5,26 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QSize, QSettings, QStandardPaths, Qt, QTimer
-from PySide6.QtGui import QActionGroup, QColor, QFont, QKeySequence, QPainter, QShortcut
+from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup, QDialog, QDialogButtonBox, QFileDialog, QGridLayout, QLabel, QLineEdit,
     QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QStackedWidget, QWidget,
 )
 
-from ..data import file_digest, image_signature, refresh_sample_label, scan_dataset
-from ..operations import export_batch, history, plan_edit, restore_operation, write_in_place
+from ..data import Cancelled, file_digest, image_signature, refresh_sample_label, scan_dataset
+from ..operations import OperationResult, export_batch, history, plan_edit, restore_operation, write_in_place
 from ..split import export_dataset
 from ..state import Project, load_negatives, save_negatives
+from ..training import TrainingResult
 from .ai import AIPage
+from .activity import ActivityDialog, DesktopNotifications, RESULT_NAMES, progress_count
 from .annotation import AnnotationPage
 from .common import Jobs, button, column, row, table, text_label
+from .github import ModelCatalogPage
 from .pages import BatchPage, OverviewPage, QualityPage, SplitPage, plan_caption, preview_rows
+from .settings import SettingsDialog
 from .theme import Theme, brand, icon
+from .training import TrainingPage
 
 
 class NavButton(QPushButton):
@@ -179,11 +184,20 @@ class MainWindow(QMainWindow):
         self.compact = None
         self.manual_compact = False
         self.first_show = True
+        self.settings_dialog = None
+        self.job_title = ""
+        self.job_notify = False
+        self.job_blocking = True
+        self.job_cancelling = False
+        self.activity = ActivityDialog(self)
+        self.activity.cancel_requested.connect(self._cancel_job)
+        self.notifications = DesktopNotifications(self)
         self.jobs = Jobs(self)
         self.jobs.progress.connect(self._progress)
         self.jobs.error.connect(self.report_error)
         self.jobs.cancelled.connect(lambda: self.notice("任务已取消。"))
         self.jobs.busy_changed.connect(self._busy_changed)
+        self.jobs.settled.connect(self._job_settled)
 
         shell = QWidget()
         shell.setObjectName("shell")
@@ -193,8 +207,9 @@ class MainWindow(QMainWindow):
         region = row(spacing=0)
         self.stack = QStackedWidget()
         self.pages = {
-            "overview": OverviewPage(self), "annotation": AnnotationPage(), "quality": QualityPage(self),
+            "overview": OverviewPage(self), "annotation": AnnotationPage(self.settings), "quality": QualityPage(self),
             "batch": BatchPage(self), "split": SplitPage(self), "ai": AIPage(self),
+            "training": TrainingPage(self), "models": ModelCatalogPage(self),
         }
         self.annotation = self.pages["annotation"]
         self.annotation.save_requested.connect(self._save_annotation)
@@ -210,6 +225,7 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self._paint_theme)
         self.timer.start()
         self._paint_theme()
+        self.apply_annotation_preferences()
         self._layout_rail()
         self.show_page("overview")
         self.open_shortcut = QShortcut(QKeySequence.StandardKey.Open, self)
@@ -248,7 +264,7 @@ class MainWindow(QMainWindow):
         self.rail = QWidget()
         self.rail.setObjectName("rail")
         layout = column(self.rail, margins=(10, 14, 10, 12), spacing=4)
-        names = ("概览", "标注查看", "数据质检", "批量操作", "数据集划分", "AI 标注")
+        names = ("概览", "标注查看", "数据质检", "批量操作", "数据集划分", "AI 标注", "模型训练", "模型库")
         self.nav_group = QButtonGroup(self)
         self.navigation = {}
         for key, name in zip(self.pages, names):
@@ -258,19 +274,10 @@ class MainWindow(QMainWindow):
             self.navigation[key] = control
             layout.addWidget(control)
         layout.addStretch()
-        self.theme_button = button("外观", role="nav")
-        self.theme_button.setAccessibleName("切换外观")
-        self.theme_button.setToolTip("切换外观")
-        appearance = QMenu(self.theme_button)
-        group = QActionGroup(appearance)
-        for key, name in (("system", "跟随 Windows"), ("light", "浅色"), ("dark", "深色")):
-            action = appearance.addAction(name)
-            action.setCheckable(True)
-            action.setChecked(self.preference == key)
-            action.triggered.connect(lambda checked=False, mode=key: self._set_preference(mode))
-            group.addAction(action)
-        self.theme_button.setMenu(appearance)
-        layout.addWidget(self.theme_button)
+        self.settings_button = button("设置", self.show_settings, "nav")
+        self.settings_button.setAccessibleName("设置")
+        self.settings_button.setToolTip("设置 · 外观、标注、通知和版本")
+        layout.addWidget(self.settings_button)
         return self.rail
 
     def _footer(self):
@@ -285,10 +292,33 @@ class MainWindow(QMainWindow):
         self.progress_bar.setAccessibleName("任务进度")
         layout.addWidget(self.progress_bar)
         self.progress_bar.hide()
+        self.job_count = text_label("", "caption")
+        layout.addWidget(self.job_count)
+        self.job_count.hide()
         self.cancel_button = button("取消任务", self._cancel_job)
         layout.addWidget(self.cancel_button)
         self.cancel_button.hide()
+        self.activity_button = button("任务中心", self.show_activity, "flat")
+        layout.addWidget(self.activity_button)
         return footer
+
+    def show_settings(self):
+        if self.settings_dialog is None:
+            self.settings_dialog = SettingsDialog(self)
+        self.settings_dialog.show()
+        self.settings_dialog.raise_()
+        self.settings_dialog.activateWindow()
+
+    def show_activity(self):
+        if self.isMinimized():
+            self.showNormal()
+        self.activity.show()
+        self.activity.raise_()
+        self.activity.activateWindow()
+
+    def apply_annotation_preferences(self):
+        self.annotation.apply_preferences()
+        self.pages["ai"].canvas.apply_settings(self.settings)
 
     def _set_preference(self, mode):
         self.preference = mode
@@ -303,7 +333,8 @@ class MainWindow(QMainWindow):
                 control.accent = colors.on_accent if colors.selected == colors.accent else colors.accent
             self.rail_toggle.setIcon(icon("menu", colors.text))
             self.open_button.setIcon(icon("folder", colors.on_accent))
-            self.theme_button.setIcon(icon("theme", colors.text))
+            self.settings_button.setIcon(icon("theme", colors.text))
+            self.activity_button.setIcon(icon("history", colors.text))
 
     def _toggle_rail(self):
         self.manual_compact = not self.compact
@@ -317,7 +348,7 @@ class MainWindow(QMainWindow):
         self.rail.setFixedWidth(65 if compact else 192)
         for control in self.navigation.values():
             control.setText("" if compact else control.name)
-        self.theme_button.setText("" if compact else "外观")
+        self.settings_button.setText("" if compact else "设置")
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -332,8 +363,18 @@ class MainWindow(QMainWindow):
             self._paint_theme(force=True)
 
     def show_page(self, key):
+        if key == "models":
+            self.pages[key].sync_repository()
         self.stack.setCurrentWidget(self.pages[key])
         self.navigation[key].setChecked(True)
+
+    def use_model(self, path, purpose):
+        if purpose == "training":
+            self.pages["training"].set_weights(path)
+            self.show_page("training")
+        elif purpose == "ai":
+            self.pages["ai"].set_model(path)
+            self.show_page("ai")
 
     def notice(self, message):
         self.status.setText(self.status.fontMetrics().elidedText(message, Qt.TextElideMode.ElideRight, max(200, self.status.width())))
@@ -344,30 +385,61 @@ class MainWindow(QMainWindow):
         self.notice(message)
         QMessageBox.warning(self, "任务未完成", message)
 
-    def start_job(self, title, work, callback):
-        if not self.busy:
-            self.job_title = title
-            self.jobs.start(work, callback)
+    def start_job(self, title, work, callback, *, notify=False, blocking=True):
+        if self.busy:
+            self.notice("另一个任务正在运行。可在任务中心查看进度或取消。")
+            return False
+        self.job_title = title
+        self.job_notify = notify
+        self.job_blocking = blocking
+        self.job_cancelling = False
+        self.activity.start(title)
+        return self.jobs.start(work, callback)
 
     def _busy_changed(self, busy):
-        self.stack.setEnabled(not busy)
+        self.stack.setEnabled(not busy or not self.job_blocking)
         self.open_button.setEnabled(not busy)
         self.cancel_button.setVisible(busy)
         self.cancel_button.setEnabled(True)
         self.progress_bar.setVisible(busy)
+        self.job_count.setVisible(busy)
         if busy:
             self.progress_bar.setRange(0, 0)
-            self.notice(self.job_title)
-        else:
-            self.notice("就绪")
+            self.job_count.setText("正在准备")
+            self.notice(f"{self.job_title}  ·  正在准备")
 
     def _progress(self, done, total, message):
-        self.progress_bar.setRange(0, total)
-        self.progress_bar.setValue(done)
+        if self.job_cancelling:
+            return
+        self.activity.update_progress(done, total, message)
+        self.progress_bar.setRange(0, max(0, total))
+        self.progress_bar.setValue(min(total, max(0, done)))
+        self.job_count.setText(progress_count(done, total))
         self.notice(f"{self.job_title}  ·  {message}")
 
+    def _job_settled(self, status, value):
+        if status == "success" and isinstance(value, Exception):
+            status = "cancelled" if isinstance(value, Cancelled) else "error"
+        detail = RESULT_NAMES[status]
+        if status != "success":
+            detail = str(value) or detail
+        elif isinstance(value, OperationResult):
+            detail = f"已处理 {value.applied:,} 项 · 失败 {value.failed:,} 项 · 未处理 {value.pending:,} 项"
+            if value.failed or value.pending:
+                status = "partial"
+        elif isinstance(value, Path):
+            detail = str(value)
+        elif isinstance(value, TrainingResult):
+            detail = f"已完成 {value.epochs_completed:,} 轮 · {value.directory}"
+        self.activity.finish(status, detail)
+        self.notice(f"{self.job_title}  ·  {detail}")
+        if self.job_notify and status != "cancelled" and self.settings.value("tasks/notifications", True, type=bool):
+            self.notifications.show(self.job_title, detail, status)
+
     def _cancel_job(self):
+        self.job_cancelling = True
         self.jobs.cancel()
+        self.activity.cancelling()
         self.cancel_button.setEnabled(False)
         self.notice("正在取消任务…")
 
@@ -509,7 +581,17 @@ class MainWindow(QMainWindow):
             dataset = self.dataset
             self.start_job("导出数据集", lambda progress, cancelled:
                            export_dataset(dataset, plan.entries, target, progress=progress, cancelled=cancelled),
-                           lambda path: self._exported(path))
+                           self._split_exported, notify=True)
+
+    def _split_exported(self, path):
+        self.notice(f"已导出到 {path}")
+        dialog = QMessageBox(QMessageBox.Icon.Information, "划分完成", f"已保存到\n{path}", parent=self)
+        train = dialog.addButton("用于训练", QMessageBox.ButtonRole.ActionRole)
+        dialog.addButton("关闭", QMessageBox.ButtonRole.RejectRole)
+        dialog.exec()
+        if dialog.clickedButton() == train:
+            self.pages["training"].set_data_yaml(path / "data.yaml")
+            self.show_page("training")
 
     def apply_batch(self, plan, *, inplace):
         if self.annotation.dirty:
@@ -520,7 +602,8 @@ class MainWindow(QMainWindow):
             if target is not None:
                 dataset = self.dataset
                 self.start_job("导出修改后的副本", lambda progress, cancelled:
-                               export_batch(dataset, plan, target, progress=progress, cancelled=cancelled), self._exported)
+                               export_batch(dataset, plan, target, progress=progress, cancelled=cancelled),
+                               self._exported, notify=True)
             return
         question = QMessageBox.question(
             self, "确认就地写入", f"将备份并修改 {len(plan.changes):,} 张图片对应的原始标签。继续？",
@@ -530,7 +613,8 @@ class MainWindow(QMainWindow):
             return
         directory = self._state_dir()
         self.start_job("应用批量标注修改", lambda progress, cancelled:
-                       write_in_place(plan, directory, progress=progress, cancelled=cancelled), self._write_finished)
+                       write_in_place(plan, directory, progress=progress, cancelled=cancelled),
+                       self._write_finished, notify=True)
 
     def _write_finished(self, result):
         outcome = f"已处理 {result.applied:,} 项 · 失败 {result.failed:,} 项 · 未处理 {result.pending:,} 项"

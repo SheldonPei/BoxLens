@@ -154,6 +154,7 @@ class Jobs(QObject):
     busy_changed = Signal(bool)
     error = Signal(str)
     cancelled = Signal()
+    settled = Signal(str, object)
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -189,10 +190,13 @@ class Jobs(QObject):
         callback, self.callback = self.callback, None
         self.busy_changed.emit(False)
         if isinstance(fault, Cancelled):
+            self.settled.emit("cancelled", str(fault))
             self.cancelled.emit()
         elif fault is not None:
+            self.settled.emit("error", str(fault) or type(fault).__name__)
             self.error.emit(str(fault) or type(fault).__name__)
         else:
+            self.settled.emit("success", value)
             try:
                 callback(value)
             except (OSError, ValueError) as exc:

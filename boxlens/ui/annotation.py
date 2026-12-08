@@ -7,14 +7,16 @@ from dataclasses import replace
 from functools import partial
 
 from PySide6.QtCore import (
-    QAbstractListModel, QItemSelectionModel, QModelIndex, QObject, QRunnable, QSize,
+    QAbstractListModel, QByteArray, QModelIndex, QObject, QRunnable, QSettings, QSize,
     QSignalBlocker, Qt, QThreadPool, Signal, Slot,
 )
-from PySide6.QtGui import QIcon, QImageReader, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QIcon, QImageReader, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox, QLabel, QLineEdit, QListView, QMessageBox, QPlainTextEdit, QSplitter, QWidget,
+    QComboBox, QDockWidget, QLineEdit, QListView, QMainWindow, QMenu, QMessageBox,
+    QPlainTextEdit, QWidget,
 )
 
+from .annotation_preferences import shortcut_key
 from .canvas import Canvas
 from .common import (
     ISSUE_NAMES, LABEL_NAMES, SPLIT_NAMES, Page, button, card, checkbox, column, row, table,
@@ -97,12 +99,79 @@ class SampleList(QAbstractListModel):
             self.dataChanged.emit(index, index, [Qt.ItemDataRole.DecorationRole])
 
 
+class DockWorkspace(QMainWindow):
+    def __init__(self, settings, group):
+        super().__init__(None, Qt.WindowType.Widget)
+        self.settings = settings
+        self.layout_key = f"{group}/layout"
+        self.panels = []
+        self._floating_to_show = []
+        self._initial = True
+        self.setDockNestingEnabled(True)
+        self.setAnimated(False)
+
+    def add_panel(self, name, title, widget, area, width):
+        dock = QDockWidget(title, self)
+        dock.setObjectName(name)
+        dock.setAttribute(Qt.WidgetAttribute.WA_WindowPropagation)
+        dock.setWidget(widget)
+        self.addDockWidget(area, dock)
+        self.panels.append((dock, area, width))
+        return dock
+
+    def panel_menu(self, parent=None):
+        menu = QMenu(parent or self)
+        for dock, _, _ in self.panels:
+            menu.addAction(dock.toggleViewAction())
+        menu.addSeparator()
+        menu.addAction("恢复默认布局", self.reset_layout)
+        return menu
+
+    def reset_layout(self):
+        self._initial = False
+        self._floating_to_show.clear()
+        for dock, area, _ in self.panels:
+            dock.setFloating(False)
+            self.removeDockWidget(dock)
+            self.addDockWidget(area, dock)
+            dock.show()
+        self._default_sizes()
+        self.settings.remove(self.layout_key)
+
+    def _default_sizes(self):
+        sides = [(dock, width) for dock, area, width in self.panels
+                 if area in (Qt.DockWidgetArea.LeftDockWidgetArea, Qt.DockWidgetArea.RightDockWidgetArea)]
+        if sides:
+            docks, widths = zip(*sides)
+            self.resizeDocks(list(docks), list(widths), Qt.Orientation.Horizontal)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._initial:
+            self._initial = False
+            state = self.settings.value(self.layout_key)
+            if not isinstance(state, QByteArray) or not self.restoreState(state, 1):
+                self._default_sizes()
+        for dock in self._floating_to_show:
+            dock.show()
+        self._floating_to_show.clear()
+
+    def hideEvent(self, event):
+        if not self._initial:
+            self.settings.setValue(self.layout_key, self.saveState(1))
+            self._floating_to_show = [dock for dock, _, _ in self.panels if dock.isFloating() and not dock.isHidden()]
+            for dock in self._floating_to_show:
+                dock.hide()
+        super().hideEvent(event)
+
+
 class AnnotationPage(Page):
     save_requested = Signal(object, object, bool)
     negative_requested = Signal(object, bool)
 
-    def __init__(self):
+    def __init__(self, settings=None):
         super().__init__("标注查看与编辑")
+        self.settings = settings if settings is not None else QSettings("BoxLens", "BoxLens")
         self.dataset = None
         self.current_sample = None
         self.boxes = ()
@@ -127,35 +196,24 @@ class AnnotationPage(Page):
         self.draw_class.setAccessibleName("新框类别")
         self.box_visibility = checkbox("显示标注框", True)
         self.undo_button = button("撤销", self.undo)
-        self.properties_button = button("属性栏")
-        self.properties_button.setCheckable(True)
-        self.properties_button.setChecked(True)
+        self.panels_button = button("面板")
         bar.addWidget(self.draw_button)
         bar.addWidget(self.draw_class)
         bar.addWidget(self.box_visibility)
         bar.addWidget(self.undo_button)
         bar.addStretch()
-        bar.addWidget(self.properties_button)
+        bar.addWidget(self.panels_button)
         self.body.addLayout(bar)
 
-        self.splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.splitter.setChildrenCollapsible(False)
-        self.splitter.setHandleWidth(5)
-        self.splitter.addWidget(self._sample_panel())
+        self.workspace = DockWorkspace(self.settings, "annotation/workspace")
+        self.sample_dock = self.workspace.add_panel("samples", "图片样本", self._sample_panel(),
+                                                    Qt.DockWidgetArea.LeftDockWidgetArea, 220)
         self.canvas = Canvas()
-        self.canvas_box = QWidget()
-        image_layout = column(self.canvas_box, spacing=0)
-        self.canvas_status = text_label("打开数据集后可查看和绘制标注。", "muted", wrap=True)
-        self.canvas_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        image_layout.addWidget(self.canvas_status, 1)
-        image_layout.addWidget(self.canvas, 1)
-        self.splitter.addWidget(self.canvas_box)
-        self.splitter.addWidget(self._property_panel())
-        self.splitter.setStretchFactor(0, 0)
-        self.splitter.setStretchFactor(1, 1)
-        self.splitter.setStretchFactor(2, 0)
-        self.splitter.setSizes([220, 600, 232])
-        self.body.addWidget(self.splitter, 1)
+        self.workspace.setCentralWidget(self.canvas)
+        self.property_dock = self.workspace.add_panel("properties", "标注属性", self._property_panel(),
+                                                      Qt.DockWidgetArea.RightDockWidgetArea, 226)
+        self.panels_button.setMenu(self.workspace.panel_menu(self.panels_button))
+        self.body.addWidget(self.workspace, 1)
         self.sample_status = text_label("", "caption")
         self.body.addWidget(self.sample_status)
 
@@ -163,25 +221,39 @@ class AnnotationPage(Page):
         self.draw_button.toggled.connect(self._draw_mode)
         self.draw_class.currentIndexChanged.connect(self._draw_mode)
         self.box_visibility.toggled.connect(self.canvas.set_boxes_visible)
-        self.properties_button.toggled.connect(self.properties_panel.setVisible)
         self.canvas.selection_changed.connect(self._canvas_selected)
         self.canvas.boxes_changed.connect(self._record_boxes)
-        self.shortcuts = []
-        keys = [
-            (QKeySequence.StandardKey.Save, self.save), (QKeySequence.StandardKey.Undo, self.undo),
-            ("PgUp", partial(self._step, -1)), ("PgDown", partial(self._step, 1)),
-        ]
-        for key, callback in keys:
-            shortcut = QShortcut(QKeySequence(key), self)
-            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-            shortcut.activated.connect(callback)
-            self.shortcuts.append(shortcut)
+        self.shortcuts = {}
+        for key, control in {
+            "save": self.save_button, "undo": self.undo_button, "previous": self.previous_button,
+            "next": self.next_button, "draw": self.draw_button, "fit": self.fit_button,
+            "boxes": self.box_visibility, "delete": self.delete_button,
+        }.items():
+            self.shortcuts[key] = []
+            for host in (self, self.sample_dock, self.property_dock):
+                shortcut = QShortcut(host)
+                shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+                shortcut.activated.connect(control.click)
+                if isinstance(host, QDockWidget):
+                    shortcut.setEnabled(host.isFloating())
+                    host.topLevelChanged.connect(shortcut.setEnabled)
+                self.shortcuts[key].append(shortcut)
+        self.apply_preferences()
         self._load(None)
+
+    def apply_preferences(self):
+        self.canvas.apply_settings(self.settings)
+        for key, bindings in self.shortcuts.items():
+            for shortcut in bindings:
+                shortcut.setKey(shortcut_key(self.settings, key))
+
+    def reset_layout(self):
+        self.workspace.reset_layout()
 
     def _sample_panel(self):
         panel = QWidget()
         panel.setMinimumWidth(168)
-        layout = column(panel)
+        layout = column(panel, margins=(8, 8, 8, 8))
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜索图片路径")
         self.search.setClearButtonEnabled(True)
@@ -217,7 +289,6 @@ class AnnotationPage(Page):
         self.properties_panel = card()
         self.properties_panel.setMinimumWidth(196)
         layout = column(self.properties_panel, margins=(9, 10, 9, 10), spacing=6)
-        layout.addWidget(text_label("标注属性", "section"))
         self.box_view, self.box_model = table(("#", "类别"), stretch=1)
         self.box_view.setColumnWidth(0, 38)
         self.box_view.setAccessibleName("当前检测框")
@@ -378,10 +449,8 @@ class AnnotationPage(Page):
         self.draw_button.setChecked(False)
         classes = self.dataset.classes if self.dataset else ()
         self.canvas.set_image(sample.image_path if sample and sample.image_size else None, classes)
-        self.canvas.setVisible(self.canvas.has_image)
-        self.canvas_status.setVisible(not self.canvas.has_image)
         if not self.canvas.has_image:
-            self.canvas_status.setText("图片无法读取。" if sample else "当前筛选下没有图片。" if self.dataset else "打开数据集后可查看和绘制标注。")
+            self.canvas.set_empty_message("图片无法读取。" if sample else "当前筛选下没有图片。" if self.dataset else "打开数据集后可查看和绘制标注。")
         self._display_boxes(boxes)
         self.canvas.select(-1)
         description = []
