@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "boxlens"
+version = "0.1.0"
+description = "A Windows toolkit for local YOLO detection datasets"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+dependencies = [
+    "PySide6-Essentials>=6.8,<7",
+    "Pillow>=10.4,<13",
+    "PyYAML>=6.0.2,<7",
+    "pywinstyles==1.8; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+ai = ["ultralytics>=8.3,<9", "onnx>=1.17,<2", "onnxruntime>=1.20,<2"]
+dev = ["pytest>=8,<10", "PyInstaller>=6.12,<7"]
+
+[project.gui-scripts]
+boxlens = "boxlens.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["boxlens*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
