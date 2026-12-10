@@ -1,0 +1,123 @@
+<p align="center">
+  <a href="../README.md">简体中文</a> · <strong>English</strong> · <a href="README.zh-TW.md">繁體中文</a>
+</p>
+
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/boxlens-cover-dark.webp">
+    <img src="assets/boxlens-cover.webp" alt="BoxLens" width="1600">
+  </picture>
+</h1>
+
+<p align="center">
+  <strong>A local YOLO workbench for object detection, from annotation to evaluation</strong>
+</p>
+
+<p align="center">
+  <a href="#quick-start"><img src="assets/badge-windows.webp" alt="Windows 11" height="30"></a>&nbsp;<a href="#quick-start"><img src="assets/badge-python.webp" alt="Python 3.11+" height="30"></a>
+  <a href="#set-up-the-ai-tools"><img src="assets/badge-models.webp" alt="PT / ONNX" height="30"></a>&nbsp;<a href="../LICENSE"><img src="assets/badge-license.webp" alt="Apache-2.0" height="30"></a>
+</p>
+
+<p align="center">
+  <strong><a href="#quick-start">⚡ Quick start</a></strong> ·
+  <a href="#screenshots">▶ Screenshots</a> ·
+  <a href="#capabilities">▦ Capabilities</a> ·
+  <a href="https://github.com/SheldonPei/BoxLens/issues">↗ Feedback</a>
+</p>
+
+## Screenshots
+
+| Annotation workspace | Test-set evaluation |
+| :---: | :---: |
+| [<img src="assets/boxlens-annotation.webp" alt="Manual annotation workspace with editable bounding boxes around gears" width="420">](assets/boxlens-annotation.webp) | [<img src="assets/boxlens-evaluation.webp" alt="Four panels showing ground truth, true positives, false positives, and false negatives" width="420">](assets/boxlens-evaluation.webp) |
+
+<sub>Select a screenshot to see it at full size. Evaluation uses sample predictions. <a href="https://commons.wikimedia.org/wiki/File:Gears-686316.jpg">Gear artwork by TheDigitalArtist / CC0</a></sub>
+
+## Quick start
+
+On Windows 11, install Git and 64-bit Python 3.11 or later. Run these commands in PowerShell.
+
+```powershell
+git clone https://github.com/SheldonPei/BoxLens.git
+cd BoxLens
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\python.exe -m boxlens
+```
+
+BoxLens uses Simplified Chinese in its desktop menus. The labels below match what you see in the app.
+
+> [!TIP]
+> Choose **Open YAML (打开 YAML)** for an existing `data.yaml`. To start a new dataset, choose **Open Folder (打开文件夹)** and select a folder containing `images/` and `classes.txt`. BoxLens creates the label file when you save the first annotation.
+
+For later launches, double-click `run-boxlens.cmd` or pass the dataset folder or `data.yaml` path to `python -m boxlens`.
+
+### Set up the AI tools
+
+Install the CPU builds of PyTorch and TorchVision and the BoxLens AI dependencies into the same virtual environment. For CUDA, use the PyTorch and TorchVision commands that match your driver. [PyTorch installation guide](https://pytorch.org/get-started/locally/)
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+.\.venv\Scripts\python.exe -m pip install -e ".[ai]"
+```
+
+BoxLens supports Ultralytics YOLO detection checkpoints (`.pt`) and exported ONNX detection models (`.onnx`). In AI Annotation, you can adjust confidence, NMS IoU, and input size, review proposals per image, and match classes with different names. Fixed-shape ONNX models use the input size set at export. Use PyTorch checkpoints from your own training or a source you trust.
+
+## Capabilities
+
+| Stage | What you can do | Output |
+| :--- | :--- | :--- |
+| **Annotate** | Draw boxes or review proposals from a `.pt` or `.onnx` model | YOLO `.txt` labels |
+| **Audit** | Find missing labels, malformed rows, and duplicates. Preview batch changes | CSV audit report and reversible label edits |
+| **Split** | Create train, val, and test sets by ratio, seed, and group | `data.yaml` and `split_manifest.csv` |
+| **Train** | Set the device, epochs, and hyperparameters. Follow the run in Task Center | `best.pt`, `last.pt`, and `results.csv` |
+| **Evaluate** | Compare four views and filter for false positives or negatives | Per-image PNGs and CSV / JSON reports |
+
+## Workflow
+
+<details>
+<summary>Open the step-by-step guide</summary>
+
+1. **Open a dataset.** Select `data.yaml` or a folder containing `images/` and `classes.txt`. You can draw boxes on unlabeled images and create their label files when saving. Under **Custom Paths (自定义路径)**, you can specify separate image and label folders and a TXT or YAML class list.
+2. **Annotate manually.** Select an image and class, then drag to draw a box. Switch to selection mode to move a box or resize it at a corner. You can move, float, close, or reopen side panels from **Panels (面板)**. Set the crosshair, box width, label typography and colors, opacity, and shortcuts under **Settings → Annotation & Shortcuts (设置 → 标注与快捷键)**.
+3. **Audit the dataset.** Import reads image dimensions quickly. A full integrity scan reads every image to find corrupt files. The audit distinguishes missing labels, empty files, malformed rows, and confirmed negatives. Double-click an issue to open the corresponding image. You can scan for exact duplicates and export findings to CSV.
+4. **Edit in bulk.** Apply changes to the full dataset, filtered annotation results, or a custom selection. In **Select Multiple Files (选择多个文件)**, Ctrl selects individual items, Shift selects a range, and Space toggles highlighted rows. Preview changes, then export a copy or write labels in place. Global changes such as reordering classes export to a copy. Use **Operation History (操作历史)** to restore in-place label edits.
+5. **Annotate with AI.** Load a model, choose a subset or the whole dataset, and review predicted boxes. Select which images to write, exclude individual boxes, and adjust class mapping. Append mode keeps manual boxes alongside proposals. Confirmed negatives are preserved.
+6. **Split and export.** Set the ratios and seed, and optionally supply a group CSV. The export contains `images/`, `labels/`, `data.yaml`, and `split_manifest.csv`. Use **Train on Export (用于训练)** to open the export in the training view.
+7. **Train a model.** Select a `data.yaml` with train and validation sets, trusted local `.pt` weights, and an output folder. Set epochs, image size, batch size, and device in basic mode. Advanced mode exposes the optimizer, learning rate, weight decay, early stopping, workers, random seed, and augmentation. Follow progress and results in **Task Center (任务中心)**. The run writes `weights/best.pt`, `weights/last.pt`, and `results.csv`.
+8. **Evaluate a test set.** Use the current dataset's `test` split, a YAML file containing `test`, or a standalone test folder. Load a local `.pt` or `.onnx` model, or choose **Run Test Set (跑测试集)** after training to carry over the weights and YAML. The four panels show ground truth, true positives, false positives, and false negatives in reading order. Export per-image PNGs, `results.csv`, and `summary.json`. Matching uses class names and an IoU threshold by default. Empty labels and confirmed negatives count as background. Images with missing labels are skipped by default.
+
+The group CSV keeps images from the same group in one split. Use the paths shown in the annotation workspace.
+
+```csv
+path,group
+train/camera-a/0001.jpg,video-a
+train/camera-a/0002.jpg,video-a
+train/camera-b/0001.jpg,video-b
+```
+
+</details>
+
+## Model repositories and app updates
+
+1. Create a public GitHub repository such as `SheldonPei/BoxLens-Models`. Choose **Releases → Draft a new release** and create a version tag such as `v1.0.0`.
+2. Attach the `.pt` and `.onnx` files you have permission to distribute. Include the model's purpose, training classes, input size, and license in the release notes. BoxLens reads the attachment name, size, and SHA-256 when available.
+3. In BoxLens, open **Settings → General → Model Repository (设置 → 常规 → 模型仓库)**, enter your repository, and save. In **Model Library (模型库)**, load releases, download a model, and open it locally for AI annotation or training. [GitHub release guide](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
+
+**Settings → About and Updates (设置 → 关于与更新)** shows the installed version and checks the BoxLens releases by default. To distribute an app update, make a GitHub Release for the version tag and attach a Windows ZIP if available. [BoxLens Releases](https://github.com/SheldonPei/BoxLens/releases)
+
+Toggle Windows task notifications under **Settings → General (设置 → 常规)**. Run results remain available in Task Center when Windows Focus suppresses a notification.
+
+## Development and builds
+
+The desktop interface uses CustomTkinter and pywinstyles for Windows window styling.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m pytest -q
+.\build-boxlens.ps1
+```
+
+The standard build entry point is `dist/BoxLens/BoxLens.exe`. With the AI dependencies installed, run `.\build-boxlens.ps1 -IncludeAI` to build `dist/ai/BoxLens/BoxLens.exe` with inference and training runtimes. Device support depends on the installed PyTorch version. Keep the entire `BoxLens` folder together when moving the build.
+
+[Design notes in Simplified Chinese](superpowers/specs/2026-12-08-visual-detection-toolkit-design.md) · [Apache 2.0 license](../LICENSE)

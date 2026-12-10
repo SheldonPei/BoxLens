@@ -1,36 +1,37 @@
+<p align="center">
+  <strong>简体中文</strong> · <a href="docs/README.en.md">English</a> · <a href="docs/README.zh-TW.md">繁體中文</a>
+</p>
+
 <h1 align="center">
-  <img src="docs/assets/boxlens-cover.webp" alt="框镜 BoxLens" width="1600">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/boxlens-cover-dark.webp">
+    <img src="docs/assets/boxlens-cover.webp" alt="框镜 BoxLens" width="1600">
+  </picture>
 </h1>
 
 <p align="center">
-  <strong>Windows 11 上的本地 YOLO 目标检测工作台</strong><br>
-  标注 → 质检 → 划分 → 训练 → 测试集评估
+  <strong>从标注到评估的本地 YOLO 目标检测工作台</strong>
 </p>
 
 <p align="center">
-  <strong><a href="#在-windows-上运行">快速开始 →</a></strong>
-  &nbsp;·&nbsp;
-  <a href="#界面预览">界面预览</a>
-  &nbsp;·&nbsp;
-  <a href="#功能一览">功能一览</a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/SheldonPei/BoxLens/issues">问题反馈</a>
+  <a href="#在-windows-上运行"><img src="docs/assets/badge-windows.webp" alt="Windows 11" height="30"></a>&nbsp;<a href="#在-windows-上运行"><img src="docs/assets/badge-python.webp" alt="Python 3.11+" height="30"></a>
+  <a href="#启用-ai-标注训练和评估"><img src="docs/assets/badge-models.webp" alt="PT / ONNX" height="30"></a>&nbsp;<a href="LICENSE"><img src="docs/assets/badge-license.webp" alt="Apache-2.0" height="30"></a>
+</p>
+
+<p align="center">
+  <strong><a href="#在-windows-上运行">⚡ 快速开始</a></strong> ·
+  <a href="#界面预览">▶ 界面演示</a> ·
+  <a href="#功能一览">▦ 功能一览</a> ·
+  <a href="https://github.com/SheldonPei/BoxLens/issues">↗ 反馈</a>
 </p>
 
 ## 界面预览
 
-![BoxLens 手工标注界面。中央画布显示带检测框的齿轮，左右面板分别显示图片和标注详情。](docs/assets/boxlens-annotation.webp)
+| 手工标注 | 测试集评估 |
+| :---: | :---: |
+| [<img src="docs/assets/boxlens-annotation.webp" alt="手工标注工作台，画布上可编辑齿轮检测框" width="420">](docs/assets/boxlens-annotation.webp) | [<img src="docs/assets/boxlens-evaluation.webp" alt="评估四宫格，分别显示真实标注、正确检出、误检和漏检" width="420">](docs/assets/boxlens-evaluation.webp) |
 
-<details>
-<summary>查看测试集评估界面</summary>
-
-![BoxLens 测试集评估界面。四宫格分别显示真实标注、正确检出、误检和漏检。](docs/assets/boxlens-evaluation.webp)
-
-截图使用齿轮示例和演示预测。
-
-</details>
-
-<sub>封面与截图所用齿轮素材来自 TheDigitalArtist（CC0）。<a href="https://commons.wikimedia.org/wiki/File:Gears-686316.jpg">查看素材来源</a></sub>
+<sub>点击截图查看原图。评估图使用演示预测。<a href="https://commons.wikimedia.org/wiki/File:Gears-686316.jpg">齿轮素材 · TheDigitalArtist / CC0</a></sub>
 
 ## 在 Windows 上运行
 
@@ -44,7 +45,10 @@ py -m venv .venv
 .\.venv\Scripts\python.exe -m boxlens
 ```
 
-启动后选择 **打开文件夹** 或 **打开 YAML** 导入数据集。以后可双击 `run-boxlens.cmd` 启动，也可以把数据集目录或 `data.yaml` 路径作为 `python -m boxlens` 的参数。
+> [!TIP]
+> 已有 `data.yaml` 就选 **打开 YAML**。从零开始时，用 **打开文件夹** 打开包含 `images/` 和 `classes.txt` 的目录，保存首个标注时会创建标签文件。
+
+以后可双击 `run-boxlens.cmd` 启动，也可以把数据集目录或 `data.yaml` 路径作为 `python -m boxlens` 的参数。
 
 ### 启用 AI 标注、训练和评估
 
@@ -59,13 +63,13 @@ py -m venv .venv
 
 ## 功能一览
 
-| 功能 | 操作 |
-| --- | --- |
-| **手工与 AI 标注** | 绘制和编辑检测框，或载入 `.pt` / `.onnx` 模型生成候选框，复核后写入。 |
-| **质检与批量整理** | 找出缺失标签、异常标注和重复图片。预览批量修改，并从操作历史恢复就地写入的标签。 |
-| **数据集划分** | 按比例、随机种子和分组拆分训练集、验证集与测试集，导出 YOLO 目录和划分清单。 |
-| **本地模型训练** | 设置训练参数和运行设备，在任务中心查看进度并获取输出权重。 |
-| **测试集评估** | 逐图核对真实标注、正确检出、误检和漏检，导出带框对照图与 CSV / JSON 报告。 |
+| 环节 | 可以做什么 | 产物 |
+| :--- | :--- | :--- |
+| **标注** | 手工画框，或复核 `.pt` / `.onnx` 模型生成的候选框 | YOLO 标签 `.txt` |
+| **质检** | 查缺标、异常行和重复图片，预览批量修改 | 质检 CSV、可恢复的标签改动 |
+| **划分** | 按比例、随机种子和分组划分 train / val / test | `data.yaml` 和 `split_manifest.csv` |
+| **训练** | 配置设备、轮次与超参数，从任务中心跟踪运行 | `best.pt`、`last.pt`、`results.csv` |
+| **评估** | 查看四宫格，筛选误检或漏检 | 逐图对照 PNG、CSV / JSON 报告 |
 
 ## 使用流程
 
