@@ -20,7 +20,7 @@ import traceback
 
 import yaml
 
-from .data import Cancelled, Dataset, _local_path, _read_names
+from .data import Cancelled, Dataset, _local_path, _numbered_classes, _read_names
 
 
 OPTIMIZERS = ("auto", "SGD", "Adam", "AdamW", "RMSProp")
@@ -192,8 +192,8 @@ def _prepare_data(data, directory, check_cancel):
         raise ValueError("训练数据配置必须包含 YAML 字段映射。")
     names = config.get("names")
     count = config.get("nc")
-    if names is None and type(count) is int and 1 <= count <= 10000:
-        names = [f"class_{i}" for i in range(count)]
+    if names is None:
+        names = _numbered_classes(count)
     names = _read_names(names)
     if count is not None and (type(count) is not int or count != len(names)):
         raise ValueError("nc · 类别数与 names 不匹配。")

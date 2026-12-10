@@ -293,6 +293,55 @@ def test_split_first_layout_keeps_split_and_pairs_with_sibling_labels(tmp_path):
     ]
 
 
+def test_yaml_root_at_images_directory_pairs_with_sibling_label_root(tmp_path):
+    save_image(tmp_path / "images/train/labeled.png")
+    put(tmp_path / "labels/train/labeled.txt", b"0 0.5 0.5 0.4 0.3\n")
+    save_image(tmp_path / "images/test/negative.png")
+    put(tmp_path / "labels/test/negative.txt", b"")
+    put(tmp_path / "data.yaml", b"path: ./images\nnames: [part]\ntrain: train\ntest: test\n")
+
+    dataset = scan_dataset(tmp_path / "data.yaml")
+
+    assert dataset.root == tmp_path
+    assert [(sample.key, sample.label_state, len(sample.boxes)) for sample in dataset.samples] == [
+        ("test/negative.png", "empty", 0), ("train/labeled.png", "valid", 1),
+    ]
+    assert dataset.samples[0].label_path == tmp_path / "labels/test/negative.txt"
+    assert dataset.samples[1].label_path == tmp_path / "labels/train/labeled.txt"
+
+
+def test_fast_desktop_scan_reads_image_headers_without_decoding_pixels(tmp_path, monkeypatch):
+    save_image(tmp_path / "images/rotated.png", orientation=6)
+    put(tmp_path / "classes.txt", b"part\n")
+
+    def reject_png_exif_decode(_image):
+        pytest.fail("Reading PNG EXIF decoded the complete image")
+
+    monkeypatch.setattr("PIL.PngImagePlugin.PngImageFile.getexif", reject_png_exif_decode)
+
+    sample, = scan_dataset(tmp_path, verify_images=False).samples
+
+    assert sample.image_size == (6, 10)
+    assert sample.label_state == "missing"
+    assert not any(issue.code == "broken_image" for issue in sample.issues)
+
+
+def test_six_decimal_rounding_clips_a_box_to_the_image_boundary(tmp_path):
+    save_image(tmp_path / "images/item.png")
+    put(tmp_path / "classes.txt", b"part\n")
+    label = tmp_path / "labels/item.txt"
+    row = b"0 0.655079 0.054545 0.158185 0.109091\n"
+    put(label, row)
+
+    sample, = scan_dataset(tmp_path).samples
+
+    assert sample.label_state == "valid"
+    box, = sample.boxes
+    assert box.cy - box.height / 2 == pytest.approx(0)
+    assert box.cy + box.height / 2 == pytest.approx(.1090905)
+    assert label.read_bytes() == row
+
+
 def test_invalid_utf8_line_keeps_readable_boxes_and_original_digest(tmp_path):
     put(tmp_path / "classes.txt", b"part\n")
     save_image(tmp_path / "images/item.png")

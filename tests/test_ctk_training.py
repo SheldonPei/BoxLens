@@ -31,6 +31,7 @@ def training_page(tmp_path, root_window):
             self.errors = []
             self.notices = []
             self.models = []
+            self.evaluations = []
             self.job = None
 
         def confirm_checkpoint(self, path):
@@ -47,8 +48,11 @@ def training_page(tmp_path, root_window):
         def report_error(self, message):
             self.errors.append(message)
 
-        def use_model(self, path, purpose):
-            self.models.append((path, purpose))
+        def use_model(self, path, purpose, *, data_yaml=None):
+            if purpose == "evaluation":
+                self.evaluations.append((path, data_yaml))
+            else:
+                self.models.append((path, purpose))
 
     host = Host()
     page = TrainingPage(root_window, host)
@@ -96,6 +100,8 @@ def test_training_worker_updates_log_and_exposes_best_checkpoint(training_page, 
     done(value)
     monitor = page._monitor
     monitor.use_best.invoke()
+    page.set_data_yaml(tmp_path / "next-data.yaml")
+    monitor.evaluate_best.invoke()
 
     assert host.trusted == [weights]
     assert notify and not blocking
@@ -103,6 +109,7 @@ def test_training_worker_updates_log_and_exposes_best_checkpoint(training_page, 
     assert "mAP50 0.75" in monitor.activity.get("1.0", "end")
     assert monitor.open_output.cget("state") == "normal"
     assert host.models == [(best, "ai")]
+    assert host.evaluations == [(best, data)]
 
 
 def test_cancelling_training_reenables_configuration_and_keeps_outputs(training_page, tmp_path, monkeypatch):

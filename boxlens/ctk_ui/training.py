@@ -4,11 +4,8 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, fields
-import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
-import subprocess
-import sys
 from threading import Event
 import tkinter as tk
 from tkinter import filedialog
@@ -17,7 +14,7 @@ import customtkinter as ctk
 
 from ..data import Cancelled
 from ..training import OPTIMIZERS, TrainingOptions, find_training_yaml, train_detector
-from .common import COLORS, NumberEntry, button, card, check, color, combo, entry, font, label
+from .common import COLORS, NumberEntry, Page, button, card, check, color, combo, entry, font, frame, label, open_local_path, segmented
 
 
 @dataclass(frozen=True)
@@ -69,7 +66,7 @@ class _TrainingLog(ctk.CTkFrame):
         super().__init__(parent, fg_color=COLORS["subtle"], corner_radius=7)
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(0, weight=1)
-        self.text = tk.Text(self, height=9, width=27, font=(font()[0], 10), wrap="word", padx=4, pady=5,
+        self.text = tk.Text(self, height=5, width=19, font=(font()[0], 9), wrap="word", padx=6, pady=7,
                             borderwidth=0, highlightthickness=0, state="disabled")
         self.text.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=5)
         scroll = ctk.CTkScrollbar(self, width=10, command=self.text.yview, button_color=COLORS["line"],
@@ -90,50 +87,57 @@ class _TrainingLog(ctk.CTkFrame):
 
 class _Monitor(ctk.CTkFrame):
     def __init__(self, parent, page, *, floating):
-        super().__init__(parent, fg_color=COLORS["panel"], corner_radius=11)
+        super().__init__(parent, fg_color=COLORS["panel"], corner_radius=9, width=296,
+                         border_width=1, border_color=COLORS["line"])
+        self.grid_propagate(False)
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(5, weight=1)
+        self.grid_rowconfigure(6, weight=1)
 
-        heading = ctk.CTkFrame(self, fg_color="transparent")
-        heading.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 12))
+        heading = frame(self)
+        heading.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 4))
         heading.grid_columnconfigure(0, weight=1)
-        label(heading, "训练进度", kind="section").grid(row=0, column=0, sticky="w")
+        label(heading, "运行监控", kind="section").grid(row=0, column=0, sticky="w")
         target = "docked" if floating else "floating"
         button(heading, "停靠" if floating else "浮动", lambda: page._show_monitor(target),
-               kind="flat", width=52).grid(row=0, column=1, padx=(8, 4))
-        button(heading, "隐藏", lambda: page._show_monitor("hidden"), kind="flat", width=52).grid(row=0, column=2)
+               kind="flat", width=46, height=29).grid(row=0, column=1, padx=(6, 1))
+        button(heading, "隐藏", lambda: page._show_monitor("hidden"), kind="flat", width=46, height=29).grid(row=0, column=2)
 
-        figures = ctk.CTkFrame(self, fg_color="transparent")
-        figures.grid(row=1, column=0, sticky="ew", padx=14)
+        label(self, textvariable=page._status, kind="caption", anchor="w", justify="left", wraplength=236,
+              text_color=COLORS["primary"]).grid(row=1, column=0, sticky="ew", padx=14, pady=(2, 9))
+
+        figures = frame(self)
+        figures.grid(row=2, column=0, sticky="ew", padx=14)
         figures.grid_columnconfigure(0, weight=1)
-        self.epoch_counter = label(figures, textvariable=page._counter, font=font(20, "bold"))
-        self.epoch_counter.grid(row=0, column=0, sticky="w")
-        label(figures, textvariable=page._percentage, kind="muted").grid(row=0, column=1, sticky="e")
+        label(figures, "训练轮次", kind="field").grid(row=0, column=0, sticky="w")
+        self.epoch_counter = label(figures, textvariable=page._counter, kind="metric")
+        self.epoch_counter.grid(row=1, column=0, sticky="w")
+        label(figures, textvariable=page._percentage, kind="muted").grid(row=1, column=1, sticky="se")
         self.progress = ctk.CTkProgressBar(self, height=6, corner_radius=3, progress_color=COLORS["primary"],
-                                           fg_color=COLORS["subtle"])
-        self.progress.grid(row=2, column=0, sticky="ew", padx=14, pady=(5, 7))
-        label(self, textvariable=page._status, kind="muted", wraplength=244, justify="left").grid(
-            row=3, column=0, sticky="w", padx=14, pady=(0, 12))
+                                           fg_color=COLORS["line"])
+        self.progress.grid(row=3, column=0, sticky="ew", padx=14, pady=(7, 12))
+        frame(self, height=1, fg_color=COLORS["line"]).grid(row=4, column=0, sticky="ew", padx=14)
 
-        label(self, "轮次与验证指标", font=font(13, "bold")).grid(row=4, column=0, sticky="w", padx=14)
+        label(self, "训练日志", kind="field").grid(row=5, column=0, sticky="w", padx=14, pady=(9, 5))
         activity = _TrainingLog(self)
-        activity.grid(row=5, column=0, sticky="nsew", padx=14, pady=(5, 12))
+        activity.grid(row=6, column=0, sticky="nsew", padx=14, pady=(0, 12))
         self.activity = activity.text
 
-        artifacts = ctk.CTkFrame(self, fg_color="transparent")
-        artifacts.grid(row=6, column=0, sticky="ew", padx=14, pady=(0, 14))
+        artifacts = frame(self)
+        artifacts.grid(row=7, column=0, sticky="ew", padx=14, pady=(0, 14))
         artifacts.grid_columnconfigure((0, 1), weight=1, uniform="artifacts")
         self.open_output = button(artifacts, "打开输出目录", lambda: page._open(page._run_dir))
         self.open_output.grid(row=0, column=0, sticky="ew", padx=(0, 4))
         self.open_metrics = button(artifacts, "查看指标 CSV", lambda: page._open(page._metrics_path))
         self.open_metrics.grid(row=0, column=1, sticky="ew", padx=(4, 0))
-        self.use_best = button(artifacts, "将权重用于 AI 标注", page._use_best)
-        self.use_best.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self.use_best = button(artifacts, "用于 AI 标注", page._use_best)
+        self.use_best.grid(row=1, column=0, sticky="ew", padx=(0, 4), pady=(8, 0))
+        self.evaluate_best = button(artifacts, "跑测试集  →", page._evaluate_best)
+        self.evaluate_best.grid(row=1, column=1, sticky="ew", padx=(4, 0), pady=(8, 0))
 
 
-class TrainingPage(ctk.CTkFrame):
+class TrainingPage(Page):
     def __init__(self, parent, host):
-        super().__init__(parent, fg_color="transparent", corner_radius=0)
+        super().__init__(parent, "模型训练", "使用本地数据与权重训练 YOLO 检测模型。")
         self.host = host
         self.controls = {}
         self._path_values = {}
@@ -143,6 +147,7 @@ class TrainingPage(ctk.CTkFrame):
         self._progress_updates = SimpleQueue()
         self._poll_id = None
         self._run_dir = self._metrics_path = self._best_path = None
+        self._run_data = None
         self._epochs_done = self._epochs_total = 0
         self._messages = deque(maxlen=300)
         self._status = tk.StringVar(self, value="等待开始训练")
@@ -152,38 +157,32 @@ class TrainingPage(ctk.CTkFrame):
         self._monitors = {}
         self._monitor = self._floating = None
 
-        self.grid_columnconfigure(0, weight=1)
-        self.grid_columnconfigure(1, weight=0)
-        self.grid_rowconfigure(1, weight=1)
-        header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 16))
-        header.grid_columnconfigure(0, weight=1)
-        label(header, "模型训练", kind="title").grid(row=0, column=0, sticky="w")
-        label(header, "使用本地数据集和权重微调 YOLO 检测模型。", kind="muted").grid(row=1, column=0, sticky="w")
-        self.panel_button = button(header, "显示进度", lambda: self._show_monitor("docked"))
-        self.panel_button.grid(row=0, column=1, rowspan=2, padx=(8, 0))
+        self.body.grid_columnconfigure(0, weight=1)
+        self.body.grid_rowconfigure(0, weight=1)
+        self.panel_button = button(self.header, "显示进度", lambda: self._show_monitor("docked"))
+        self.panel_button.grid(row=0, column=0, padx=(0, 8))
         self.panel_button.grid_remove()
-        self.cancel_button = button(header, "取消训练", self.cancel_training)
-        self.cancel_button.grid(row=0, column=2, rowspan=2, padx=(8, 0))
+        self.cancel_button = button(self.header, "取消训练", self.cancel_training)
+        self.cancel_button.grid(row=0, column=1, padx=(0, 8))
         self.cancel_button.grid_remove()
-        self.run_button = button(header, "开始训练", self._start, kind="primary", width=96)
-        self.run_button.grid(row=0, column=3, rowspan=2, padx=(8, 0))
+        self.run_button = button(self.header, "开始训练", self._start, kind="primary", width=100)
+        self.run_button.grid(row=0, column=2)
 
-        form = ctk.CTkFrame(self, fg_color="transparent")
-        form.grid(row=1, column=0, sticky="nsew")
+        form = card(self.body)
+        form.grid(row=0, column=0, sticky="nsew")
         form.grid_columnconfigure(0, weight=1)
-        form.grid_rowconfigure(1, weight=1)
-        self.tabs = ctk.CTkSegmentedButton(
-            form, values=list(_TABS), command=self._show_tab, height=34, corner_radius=6, border_width=3,
-            fg_color=COLORS["subtle"], selected_color=COLORS["panel"], selected_hover_color=COLORS["panel"],
-            unselected_color=COLORS["subtle"], unselected_hover_color=COLORS["line"], text_color=COLORS["text"], font=font(),
-        )
-        self.tabs.grid(row=0, column=0, sticky="w", pady=(0, 10))
+        form.grid_rowconfigure(2, weight=1)
+        form_header = frame(form)
+        form_header.grid(row=0, column=0, sticky="ew", padx=16, pady=(10, 9))
+        label(form_header, "训练配置", kind="section").pack(side="left")
+        self.tabs = segmented(form_header, _TABS, self._show_tab)
+        self.tabs.pack(side="right")
+        frame(form, height=1, fg_color=COLORS["line"]).grid(row=1, column=0, sticky="ew", padx=16)
         self._forms = {}
         for name in _TABS:
             section = ctk.CTkScrollableFrame(form, fg_color="transparent", corner_radius=0,
                                              scrollbar_button_color=COLORS["line"], scrollbar_button_hover_color=COLORS["muted"])
-            section.grid(row=1, column=0, sticky="nsew")
+            section.grid(row=2, column=0, sticky="nsew", padx=(5, 5), pady=(0, 6))
             section.grid_columnconfigure(0, weight=1)
             self._forms[name] = section
         self._build_basic(self._forms[_TABS[0]])
@@ -195,18 +194,22 @@ class TrainingPage(ctk.CTkFrame):
 
     @staticmethod
     def _group(parent, title, row):
-        group = card(parent)
-        group.grid(row=row, column=0, sticky="ew", pady=(0, 10))
+        group = frame(parent)
+        group.grid(row=row, column=0, sticky="ew", pady=(0, 4))
         group.grid_columnconfigure((0, 1), weight=1, uniform="fields")
         label(group, title, kind="section", anchor="w").grid(row=0, column=0, columnspan=2, sticky="ew",
-                                                               padx=16, pady=(11, 6))
+                                                               padx=12, pady=(11, 9))
         return group
 
     def _build_basic(self, parent):
         paths = self._group(parent, "训练文件", 0)
-        self.data_path = self._path_control(paths, 1, "data", "数据配置（.yaml / .yml）")
-        self.model_file = self._path_control(paths, 2, "weights", "初始权重（.pt）")
-        self.output_path = self._path_control(paths, 3, "output", "输出目录")
+        path_fields = frame(paths)
+        path_fields.grid(row=1, column=0, columnspan=2, sticky="ew", padx=12)
+        path_fields.grid_columnconfigure(1, weight=1)
+        self.data_path = self._path_control(path_fields, 0, "data", "数据配置 (YAML)")
+        self.model_file = self._path_control(path_fields, 1, "weights", "初始权重 (PT)")
+        self.output_path = self._path_control(path_fields, 2, "output", "输出目录")
+        frame(paths, height=1, fg_color=COLORS["line"]).grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=(7, 0))
 
         parameters = self._group(parent, "运行参数", 1)
         self._choice(parameters, 1, 0, "device", "计算设备", _DEVICES)
@@ -237,29 +240,29 @@ class TrainingPage(ctk.CTkFrame):
                 frame.grid_remove()
 
     @staticmethod
-    def _field(parent, row, column, title, *, full=False):
-        cell = ctk.CTkFrame(parent, fg_color="transparent")
-        padding = (16, 16) if full else (16, 6) if column == 0 else (6, 16)
-        cell.grid(row=row, column=column, columnspan=2 if full else 1, sticky="new", padx=padding, pady=(0, 9))
+    def _field(parent, row, column, title):
+        cell = frame(parent)
+        padding = (12, 6) if column == 0 else (6, 12)
+        cell.grid(row=row, column=column, sticky="new", padx=padding, pady=(0, 9))
         cell.grid_columnconfigure(0, weight=1)
-        label(cell, title, height=19, anchor="w").grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        label(cell, title, kind="field", anchor="w").grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         return cell
 
     def _path_control(self, parent, row, key, title):
-        cell = self._field(parent, row, 0, title, full=True)
+        label(parent, title, kind="field", anchor="w").grid(row=row, column=0, sticky="w", padx=(0, 10), pady=(0, 8))
         value = tk.StringVar(self)
         self._path_values[key] = value
-        control = entry(cell, textvariable=value)
-        control.grid(row=1, column=0, sticky="ew")
-        browse = button(cell, "浏览…", lambda: self._choose_path(key), width=68)
-        browse.grid(row=1, column=1, padx=(8, 0))
+        control = entry(parent, textvariable=value, width=1)
+        control.grid(row=row, column=1, sticky="ew", pady=(0, 8))
+        browse = button(parent, "浏览…", lambda: self._choose_path(key), width=68)
+        browse.grid(row=row, column=2, padx=(8, 0), pady=(0, 8))
         self._browse_buttons.append(browse)
         value.trace_add("write", lambda *_: self._update_actions())
         return control
 
     def _choice(self, parent, row, column, key, title, choices, command=None):
         cell = self._field(parent, row, column, title)
-        control = combo(cell, choices, text_color_disabled=COLORS["muted"], command=command)
+        control = combo(cell, choices, command=command, width=1)
         control.set(next(name for name, value in choices.items() if value == _DEFAULTS[key]))
         control.grid(row=1, column=0, sticky="ew")
         self.controls[key] = control
@@ -268,7 +271,7 @@ class TrainingPage(ctk.CTkFrame):
         for index, (key, spec) in enumerate(specs.items(), offset):
             cell = self._field(parent, row + index // 2, index % 2, spec.label)
             control = NumberEntry(cell, _DEFAULTS[key], minimum=spec.minimum, maximum=spec.maximum,
-                                  step=spec.step, decimals=spec.decimals)
+                                  step=spec.step, decimals=spec.decimals, width=1)
             control.grid(row=1, column=0, sticky="ew")
             self.controls[key] = control
 
@@ -319,8 +322,7 @@ class TrainingPage(ctk.CTkFrame):
         ready = self._stop is None and len(self._path_values) == 3 and all(
             value.get().strip() for value in self._path_values.values()
         )
-        self.run_button.configure(state="normal" if ready else "disabled",
-                                  fg_color=COLORS["primary" if ready else "subtle"])
+        self.run_button.configure(state="normal" if ready else "disabled")
 
     def _set_inputs_enabled(self, enabled):
         state = "normal" if enabled else "disabled"
@@ -360,6 +362,7 @@ class TrainingPage(ctk.CTkFrame):
         updates = SimpleQueue()
         self._stop, self._progress_updates = stop, updates
         self._run_dir = self._metrics_path = self._best_path = None
+        self._run_data = options.data
         self._update_artifacts()
         self._set_inputs_enabled(False)
         self.cancel_button.configure(state="normal")
@@ -506,8 +509,8 @@ class TrainingPage(ctk.CTkFrame):
             self._floating.lift()
         else:
             if docked is None:
-                docked = self._monitors[mode] = _Monitor(self, self, floating=False)
-            docked.grid(row=1, column=1, sticky="nsew", padx=(12, 0))
+                docked = self._monitors[mode] = _Monitor(self.body, self, floating=False)
+            docked.grid(row=0, column=1, sticky="nsew", padx=(12, 0))
         self._monitor = self._monitors[mode]
         self._show_progress(self._epochs_done, self._epochs_total)
         self._write_activity()
@@ -523,21 +526,23 @@ class TrainingPage(ctk.CTkFrame):
         self._monitor.open_output.configure(state="normal" if self._run_dir is not None else "disabled")
         self._monitor.open_metrics.configure(state="normal" if self._metrics_path is not None else "disabled")
         self._monitor.use_best.configure(state="normal" if self._best_path is not None else "disabled")
+        self._monitor.evaluate_best.configure(state="normal" if self._best_path is not None else "disabled")
 
     def _open(self, path):
         if path is None:
             return
         try:
-            if sys.platform == "win32":
-                os.startfile(path)
-            else:
-                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
+            open_local_path(path)
         except OSError as error:
             self.host.report_error(f"无法打开 {path}\n{error}")
 
     def _use_best(self):
         if self._best_path is not None:
             self.host.use_model(self._best_path, "ai")
+
+    def _evaluate_best(self):
+        if self._best_path is not None:
+            self.host.use_model(self._best_path, "evaluation", data_yaml=self._run_data)
 
     def destroy(self):
         if self._poll_id is not None:

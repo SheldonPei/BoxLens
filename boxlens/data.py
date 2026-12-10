@@ -65,6 +65,7 @@ class Dataset:
     classes: tuple[str, ...]
     samples: tuple[Sample, ...]
     issues: tuple[Issue, ...]
+    image_directories: tuple[Path, ...] = ()
 
 
 class Cancelled(RuntimeError):
@@ -117,6 +118,18 @@ def encode_boxes(boxes: Iterable[Box], class_count: int) -> bytes:
     return "".join(lines).encode("ascii")
 
 
+def _clip_rounded_box(box: Box) -> Box:
+    # Independent rounding of six-decimal YOLO coordinates can move an edge by 0.75e-6.
+    left, top = box.cx - box.width / 2, box.cy - box.height / 2
+    right, bottom = box.cx + box.width / 2, box.cy + box.height / 2
+    overflow = max(-left, -top, right - 1, bottom - 1)
+    if not 0 < overflow <= 0.75e-6 + math.ulp(1.0):
+        return box
+    left, top = max(0, left), max(0, top)
+    right, bottom = min(1, right), min(1, bottom)
+    return Box(box.class_id, (left + right) / 2, (top + bottom) / 2, right - left, bottom - top)
+
+
 def _read_labels(
     path: Path, key: str, class_count: int
 ) -> tuple[tuple[Box, ...], str, str | None, list[Issue]]:
@@ -157,6 +170,9 @@ def _read_labels(
             issues.append(issue("invalid_coordinates", "坐标必须是数字。", number))
             continue
         error = validate_box(box, class_count)
+        if error == "检测框边缘超出图片。":
+            box = _clip_rounded_box(box)
+            error = validate_box(box, class_count)
         if error:
             issues.append(issue("invalid_coordinates", error, number))
         elif box in seen:
@@ -189,6 +205,12 @@ def _read_names(data: object) -> tuple[str, ...]:
     return tuple(name.strip() for name in data)
 
 
+def _numbered_classes(count: object) -> list[str] | None:
+    if type(count) is int and 1 <= count <= 10_000:
+        return [f"class_{index}" for index in range(count)]
+    return None
+
+
 def _read_yaml(path: Path) -> dict:
     try:
         parsed = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
@@ -207,7 +229,8 @@ def _read_classes(
     classes_file: str | Path | None,
 ) -> tuple[tuple[str, ...], Path | None]:
     if classes_file is None and "names" in config:
-        return _read_names(config["names"]), None
+        names = config["names"]
+        return _read_names(names if names is not None else _numbered_classes(config.get("nc"))), None
     if classes_file is not None:
         path = Path(classes_file).resolve()
     else:
@@ -226,6 +249,9 @@ def _read_classes(
             candidates[0],
         )
         if not _directory_exists(path.parent, root) or not _regular_file(path):
+            names = _numbered_classes(config.get("nc"))
+            if names is not None:
+                return tuple(names), None
             raise ValueError(f"未找到类别表：{path}")
     try:
         if path.suffix.casefold() in {".yaml", ".yml"}:
@@ -328,7 +354,7 @@ def _walk(
 
 
 def _images_at(
-    path: Path, root: Path, check_cancel: Callable[[], None], metadata_files: set[Path]
+    path: Path, root: Path, check_cancel: Callable[[], None], metadata_files: set[Path], *, skip_missing=False,
 ) -> Iterator[Path]:
     if path.is_dir():
         yield from (
@@ -347,6 +373,8 @@ def _images_at(
             if not image.is_file() and not entry.strip().startswith(("./", "../", ".\\", "..\\")):
                 image = _local_path(root, entry)
             if not image.is_file() or image.suffix.lower() not in _IMAGE_SUFFIXES:
+                if skip_missing:
+                    continue
                 raise ValueError(f"图片清单 {path} 中的文件不可用：{entry}")
             yield image.resolve()
     else:
@@ -462,14 +490,18 @@ def scan_dataset(
     classes_file: str | Path | None = None,
     negatives: Mapping[str, str] | None = None,
     find_duplicates: bool = False,
+    only_split: str | None = None,
+    verify_images: bool = True,
     progress: Callable[[int, int, str], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> Dataset:
-    """Index a local dataset without modifying the images, labels or configuration."""
+    """Index a local dataset, optionally loading images and labels only for the requested split."""
     def check_cancel() -> None:
         if cancelled is not None and cancelled():
             raise Cancelled("扫描已取消。")
 
+    if only_split is not None and only_split not in _SPLITS:
+        raise ValueError(f"无效的数据集划分：{only_split}")
     check_cancel()
     source = Path(source).resolve()
     config: dict = {}
@@ -482,7 +514,8 @@ def scan_dataset(
         raise ValueError(f"请选择数据集目录或 YAML 文件：{source}")
     if config_path is not None:
         config = _read_yaml(config_path)
-        root = _local_path(config_path.parent, config.get("path", ".")).resolve()
+        split_base = _local_path(config_path.parent, config.get("path", ".")).resolve()
+        root = split_base.parent if split_base.name.casefold() == "images" else split_base
         metadata_files.add(config_path)
 
     explicit_images = Path(image_root).resolve() if image_root is not None else None
@@ -494,25 +527,37 @@ def scan_dataset(
 
     images: dict[str, tuple[Path, str]] = {}
     conflicts: set[str] = set()
-    declared_splits = [(split, config.get(split)) for split in _SPLITS]
+    image_directories: set[Path] = set()
+    declared_splits = [(split, config.get(split, config.get("validation") if split == "val" else None)) for split in _SPLITS]
     declared_splits = [(split, value) for split, value in declared_splits if value not in (None, "", [])]
     if image_root is None and declared_splits:
         for split, value in declared_splits:
+            other_split = only_split is not None and split != only_split
             paths = value if isinstance(value, list) else [value]
             for entry in paths:
                 check_cancel()
-                path = _local_path(root, entry)
-                for image in _images_at(path, root, check_cancel, metadata_files):
-                    identity = str(image)
-                    existing = images.setdefault(identity, (image, split))
-                    if existing[1] != split:
-                        conflicts.add(identity)
+                try:
+                    path = _local_path(split_base, entry)
+                    if not other_split and path.is_dir():
+                        image_directories.add(path)
+                    for image in _images_at(path, split_base, check_cancel, metadata_files, skip_missing=other_split):
+                        identity = str(image)
+                        existing = images.setdefault(identity, (image, split))
+                        if existing[1] != split:
+                            conflicts.add(identity)
+                            if split == only_split:
+                                images[identity] = image, split
+                except (OSError, ValueError):
+                    # Other splits contribute identities, but unavailable train/val data cannot block testing.
+                    if not other_split:
+                        raise
     else:
         directory = (
             preferred if explicit_images is not None or _directory_exists(preferred, root) else root
         )
         if not _directory_exists(directory, root):
             raise ValueError(f"图片目录不存在：{directory}")
+        image_directories.add(directory)
         for image in _walk(directory, check_cancel, skip_labels=True):
             if image.suffix.lower() in _IMAGE_SUFFIXES:
                 images[str(image)] = (image, "")
@@ -522,17 +567,21 @@ def scan_dataset(
     base = _key_base(root, preferred, (image for image, _ in images.values()))
     pending = []
     targets: dict[str, int] = defaultdict(int)
-    roots = {explicit_labels or root / "labels"}
-    if explicit_labels is None:
-        roots.update(root / split / "labels" for split in _SPLITS)
+    roots = set()
+    if only_split is None:
+        roots.add(explicit_labels or root / "labels")
+        if explicit_labels is None:
+            roots.update(root / split / "labels" for split in _SPLITS)
     for image, assigned_split in images.values():
         check_cancel()
         key = _sample_key(image, base)
         inferred_split = key.split("/", 1)[0].casefold()
         split = assigned_split or (inferred_split if inferred_split in _SPLITS else "")
         target, label_dir = _label_target(image, root, key, explicit_labels)
-        roots.add(label_dir)
         targets[_path_key(target)] += 1
+        if only_split is not None and split != only_split:
+            continue
+        roots.add(label_dir if only_split is None else target.parent)
         pending.append((key, image, split, target))
     pending.sort(key=lambda item: (item[0].casefold(), item[0]))
 
@@ -541,9 +590,15 @@ def scan_dataset(
     for directory in sorted(roots, key=lambda value: (_path_key(value), str(value))):
         if not _directory_exists(directory, root):
             continue
-        for path in _walk(directory, check_cancel):
-            if path.suffix.lower() == ".txt" and str(path) not in seen_labels:
-                indexed_labels[_path_key(path)].append(path)
+        files = _walk(directory, check_cancel) if only_split is None else directory.iterdir()
+        for path in files:
+            if only_split is not None:
+                check_cancel()
+            if path.suffix.lower() != ".txt" or str(path) in seen_labels:
+                continue
+            identity = _path_key(path)
+            if only_split is None or (identity in targets and _regular_file(path)):
+                indexed_labels[identity].append(path)
                 seen_labels.add(str(path))
     issues = [
         Issue("orphan_label", str(path), "找不到此标签对应的图片。")
@@ -586,8 +641,19 @@ def scan_dataset(
         try:
             signature = image_signature(image_path)
             with Image.open(image_path) as image:
-                with ImageOps.exif_transpose(image) as oriented:
-                    size = oriented.size
+                width, height = image.size
+                if verify_images:
+                    with ImageOps.exif_transpose(image) as oriented:
+                        size = oriented.size
+                else:
+                    # PNG getexif() otherwise decodes the pixel data when the header has no EXIF.
+                    exif_data = image.info.get("exif")
+                    orientation = 1
+                    if exif_data:
+                        exif = Image.Exif()
+                        exif.load(exif_data)
+                        orientation = exif.get(274, 1)
+                    size = ((height, width) if orientation in (5, 6, 7, 8) else (width, height))
             if find_duplicates:
                 digest_image = file_digest(image_path)
                 if digest_image is not None:
@@ -614,4 +680,4 @@ def scan_dataset(
                 )
                 samples[index] = replace(sample, issues=(*sample.issues, issue))
     issues.extend(issue for sample in samples for issue in sample.issues)
-    return Dataset(source, root, classes, tuple(samples), tuple(issues))
+    return Dataset(source, root, classes, tuple(samples), tuple(issues), tuple(sorted(image_directories)))

@@ -57,6 +57,8 @@ def test_batch_chooses_multiple_files_and_previews_only_those(window, monkeypatc
     app = window
     app.show_page("batch")
     page = app.pages["batch"]
+    assert page.action.get() == "删除指定类别的框"
+    assert page.scope.get() == "整个数据集"
     monkeypatch.setattr("boxlens.ctk_ui.pages.choose_files", lambda *args: ("0.png", "2.png"))
     page.pick.invoke()
     page.run.invoke()
@@ -69,6 +71,11 @@ def test_activity_records_success_and_settings_have_all_tabs(window):
     from customtkinter import CTkTabview
 
     window.show_activity()
+    assert window.activity_cancel.cget("state") == "disabled"
+    window.rescan()
+    assert window.activity_cancel.cget("state") == "normal"
+    _until(window, lambda: not window.busy)
+    assert window.activity_cancel.cget("state") == "disabled"
     window.show_settings()
     window.update()
     assert window.activity_table.tree.get_children()
@@ -76,6 +83,24 @@ def test_activity_records_success_and_settings_have_all_tabs(window):
     for name in ("常规", "标注与快捷键", "关于与更新"):
         assert tabs.tab(name).winfo_exists()
     assert window.jobs.entries[0][:2] == ("扫描数据集", "已完成")
+
+
+def test_top_right_import_buttons_open_folder_and_yaml_dialogs_directly(window, monkeypatch):
+    selected = []
+    monkeypatch.setattr("tkinter.filedialog.askdirectory", lambda **_options: "dataset")
+    monkeypatch.setattr("tkinter.filedialog.askopenfilename", lambda **_options: "data.yaml")
+    monkeypatch.setattr(window, "open_path", selected.append)
+
+    window.opener.invoke()
+    window.yaml_opener.invoke()
+
+    assert selected == ["dataset", "data.yaml"]
+    window.rescan()
+    assert window.opener.cget("state") == "disabled"
+    assert window.yaml_opener.cget("state") == "disabled"
+    _until(window, lambda: not window.busy)
+    assert window.opener.cget("state") == "normal"
+    assert window.yaml_opener.cget("state") == "normal"
 
 
 def test_saving_and_confirming_negative_update_the_same_project(window):
@@ -113,6 +138,98 @@ def test_split_parameter_panel_can_be_hidden_and_restored(window):
     page.reset_layout()
     window.update()
     assert page.ratios[0].winfo_ismapped()
+
+
+def test_primary_page_titles_have_room_at_the_minimum_window_size(window):
+    from customtkinter import CTkLabel
+
+    def labels(widget):
+        for child in widget.winfo_children():
+            if isinstance(child, CTkLabel):
+                yield child
+            yield from labels(child)
+
+    window.geometry("1010x650")
+    for key, captions in (("overview", {"项目概览"}), ("quality", {"数据质检"}), ("training", {"模型训练"}),
+                          ("models", {"模型库", "模型目录"})):
+        window.show_page(key)
+        window.update()
+        title, = (item for item in labels(window.pages[key]) if item.cget("text") in captions and item.winfo_ismapped())
+        left = title.winfo_rootx() - window.container.winfo_rootx()
+        right = left + title.winfo_width()
+        assert 16 <= left < right <= window.container.winfo_width() - 16, key
+        assert title.winfo_rooty() - window.container.winfo_rooty() < 60, key
+
+
+def test_ai_review_controls_stay_available_at_the_minimum_window_size(window):
+    window.show_page("ai")
+    window.geometry("1010x650")
+    window.update()
+    page = window.pages["ai"]
+    assert page.mapping_button.winfo_ismapped()
+    assert page.skipped_button.winfo_ismapped()
+
+
+def test_test_set_page_previews_and_exports_a_completed_run(window, tmp_path, monkeypatch):
+    import csv
+
+    from boxlens.inference import ImagePrediction, Prediction, PredictionSet
+
+    dataset_root = tmp_path / "for-evaluation"
+    image_dir = dataset_root / "images/test"
+    label_dir = dataset_root / "labels/test"
+    image_dir.mkdir(parents=True)
+    label_dir.mkdir(parents=True)
+    Image.new("RGB", (96, 64), "white").save(image_dir / "scene.png")
+    (label_dir / "scene.txt").write_text("0 .2 .5 .22 .38\n", encoding="utf-8")
+    config = dataset_root / "evaluation.yaml"
+    config.write_text("test: images/test\nnames: [工件]\n", encoding="utf-8")
+    weights = tmp_path / "model.onnx"
+    weights.touch()
+
+    def predict(_path, samples, **_options):
+        sample, = samples
+        assert sample.key == "test/scene.png"
+        guess = Prediction(0, .9, .75, .5, .25, .4)
+        return PredictionSet(("工件",), (ImagePrediction(sample, (guess,)),))
+
+    monkeypatch.setattr("boxlens.evaluation.predict_dataset", predict)
+    monkeypatch.setattr("tkinter.filedialog.askdirectory", lambda **_options: str(tmp_path))
+    window.geometry("1010x650")
+    window.use_model(weights, "evaluation", data_yaml=config)
+    window.update()
+    assert window.active_page == "evaluation"
+    page = window.pages["evaluation"]
+    page.run_button.invoke()
+    _until(window, lambda: not window.busy)
+    assert page.result.counts == (0, 1, 1)
+    assert page.preview.find_withtag("comparison")
+    assert page.export_button.winfo_ismapped()
+    assert len(page.result.images[0].true_positive_predictions) == 0
+
+    page.export_button.invoke()
+    _until(window, lambda: not window.busy)
+    with (page.report_path / "results.csv").open(encoding="utf-8-sig", newline="") as stream:
+        row, = csv.DictReader(stream)
+    assert (row["image"], row["fp"], row["fn"]) == ("test/scene.png", "1", "1")
+    assert (page.report_path / row["comparison"]).is_file()
+
+    page.set_model(tmp_path / "second-model.onnx")
+    assert page.result is None
+    assert page.export_button.cget("state") == "disabled"
+
+
+def test_evaluation_test_data_import_buttons_open_a_folder_or_yaml_directly(window, monkeypatch):
+    page = window.pages["evaluation"]
+    monkeypatch.setattr("tkinter.filedialog.askopenfilename", lambda **_options: "test.yaml")
+    monkeypatch.setattr("tkinter.filedialog.askdirectory", lambda **_options: "test-data")
+
+    page.yaml_button.invoke()
+    assert page.source_value.get() == "test.yaml"
+
+    page.source_button.invoke()
+    assert page.source_value.get() == "test-data"
+    assert page._use_folder
 
 
 def _until(app, condition):

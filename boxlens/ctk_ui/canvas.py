@@ -19,7 +19,7 @@ BOX_COLORS = ("#60cdff", "#7be477", "#ffe06b", "#ffa6d6", "#ffb583", "#bdb1ff", 
 class Canvas(tk.Canvas):
     def __init__(self, parent, *, read_only=False, on_selected=None, on_changed=None):
         super().__init__(parent, bd=0, highlightthickness=0, width=1, height=1,
-                         background=color("base"), takefocus=True)
+                         background=color("canvas"), takefocus=True)
         self.read_only = read_only
         self.on_selected, self.on_changed = on_selected, on_changed
         self.empty_title = "预测画布" if read_only else "标注画布"
@@ -89,7 +89,7 @@ class Canvas(tk.Canvas):
         self.label_foreground = "#%02x%02x%02x" % hex_color("label_foreground", "#ffffff")
         opacity = number("label_opacity", int, 85, 0, 100)
         self.label_background = (*hex_color("label_background", "#20252d"), round(opacity * 2.55))
-        self.configure(background=color("base"))
+        self.configure(background=color("canvas"))
         self._request_redraw(view=True)
 
     def set_image(self, path, classes=()):
@@ -332,17 +332,29 @@ class Canvas(tk.Canvas):
         self.tag_lower(item)
 
     def _draw_empty(self):
-        x, y = self.winfo_width() / 2, self.winfo_height() / 2 - 26
+        width, height = self.winfo_width(), self.winfo_height()
+        grid = color("canvas_grid")
+        for column in range(width // 2 % 28, width, 28):
+            self.create_line(column, 0, column, height, fill=grid, tags="view")
+        for row in range(height // 2 % 28, height, 28):
+            self.create_line(0, row, width, row, fill=grid, tags="view")
+
+        x, y = width / 2, height / 2 - 25
         outline = color("primary")
-        self.create_rectangle(x - 22, y - 16, x + 22, y + 16, width=1.3,
-                              outline=outline, fill=color("selected"), tags="view")
+        half = min(width // 2, 153)
+        self.create_rectangle(x - half, y - 30, x + half, y + 79, fill=color("canvas"), outline="", tags="view")
+        self.create_rectangle(x - 25, y - 19, x + 25, y + 19, width=1.3,
+                              outline=grid, fill=color("selected"), tags="view")
+        for dx, dy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+            self.create_line(x + 15 * dx, y + 19 * dy, x + 25 * dx, y + 19 * dy,
+                             x + 25 * dx, y + 10 * dy, fill=outline, width=2, tags="view")
         self.create_oval(x - 12, y - 9, x - 6, y - 3, outline=outline, tags="view")
         self.create_line(x - 16, y + 10, x - 5, y + 1, x + 2, y + 6, x + 11, y - 4,
                          x + 17, y + 8, fill=outline, width=1.4, tags="view")
         self.create_text(x, y + 32, text=self.empty_title, fill=color("text"),
                          font=(FONT, 12, "bold"), tags="view")
         self.create_text(x, y + 56, text=self.empty_message, fill=color("muted"),
-                         font=(FONT, 10), width=max(50, self.winfo_width() - 28), tags="view")
+                         font=(FONT, 10), width=max(50, 2 * half - 18), justify="center", tags="view")
 
     def _draw_pointer(self):
         self.delete("guide")

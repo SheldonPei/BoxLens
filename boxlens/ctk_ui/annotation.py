@@ -10,7 +10,10 @@ from tkinter import messagebox, ttk
 import customtkinter as ctk
 
 from .canvas import Canvas
-from .common import COLORS, ISSUE_NAMES, LABEL_NAMES, SPLIT_NAMES, Table, button, check, color, combo, entry, label
+from .common import (
+    COLORS, ISSUE_NAMES, LABEL_NAMES, SPLIT_NAMES, Page, Table, button, card, check, color,
+    combo, entry, frame, label, segmented,
+)
 
 
 SHORTCUTS = {
@@ -52,6 +55,7 @@ class SidePanel:
     title: str
     side: str
     default_width: int
+    minimum: int
     width: int
     state: str
     protocol: str
@@ -61,25 +65,30 @@ class SidePanel:
 class DockWorkspace(tk.PanedWindow):
     """Resize side panes by dragging a sash, or float them using the title bar."""
 
-    def __init__(self, parent, host, layout_key, *, vertical=False):
-        super().__init__(parent, orient="vertical" if vertical else "horizontal",
-                         bg=color("base"), bd=0, sashwidth=8, sashpad=0,
+    _CENTER_MIN = 148
+
+    def __init__(self, parent, host, layout_key):
+        scale = ctk.ScalingTracker.get_widget_scaling(parent)
+        super().__init__(parent, orient="horizontal", bg=color("base"), bd=0, sashwidth=round(10 * scale), sashpad=0,
                          sashrelief="flat", showhandle=False, opaqueresize=True)
         self.host, self.layout_key = host, layout_key
-        self.vertical = vertical
         self.panels = {}
+        self._widths_before_drag = {}
         self.center = tk.Frame(self, bg=color("base"), width=1, height=1)
-        self.add(self.center, stretch="always", minsize=120)
+        self.add(self.center, stretch="always", minsize=round(self._CENTER_MIN * scale))
         self.bind("<Map>", self._map)
         self.bind("<Unmap>", self._unmap)
+        self.bind("<Configure>", self._fit_docked_panels)
+        self.bind("<ButtonPress-1>", self._begin_resize, add="+")
         self.bind("<ButtonRelease-1>", self._store_widths, add="+")
 
-    def add_side(self, name, title, side, width):
-        frame = tk.Frame(self, bg=color("panel"), **{self._dimension(): width})
-        header = ctk.CTkFrame(frame, fg_color=COLORS["panel"], corner_radius=0, cursor="fleur")
-        header.pack(fill="x", padx=7, pady=(6, 1))
+    def add_side(self, name, title, side, width, *, minimum=183):
+        panel_frame = tk.Frame(self, bg=color("panel"), width=width, highlightthickness=1,
+                               highlightbackground=color("line"), highlightcolor=color("line"))
+        header = frame(panel_frame, fg_color=COLORS["panel"], cursor="fleur")
+        header.pack(fill="x", padx=8, pady=(7, 4))
         title_label = label(header, title, kind="section", anchor="w", cursor="fleur")
-        title_label.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        title_label.pack(side="left", fill="x", expand=True, padx=(5, 0))
         controls = (
             button(header, "↗", lambda: self._toggle_float(name), kind="flat", width=30, height=28),
             button(header, "×", lambda: self.set_panel(name, "hidden"), kind="flat", width=30, height=28),
@@ -89,31 +98,46 @@ class DockWorkspace(tk.PanedWindow):
         for widget in (header, title_label):
             widget.bind("<ButtonPress-1>", lambda event: self._arm_drag(event, name))
             widget.bind("<B1-Motion>", lambda event: self._drag_panel(event, name))
-        content = ctk.CTkFrame(frame, fg_color=COLORS["panel"], corner_radius=0, width=1, height=1)
-        content.pack(fill="both", expand=True, padx=8, pady=(3, 8))
+        frame(panel_frame, fg_color=COLORS["line"], height=1).pack(fill="x", padx=11, pady=(0, 7))
+        content = frame(panel_frame, fg_color=COLORS["panel"], width=1, height=1)
+        content.pack(fill="both", expand=True, padx=9, pady=(0, 9))
         saved = self.host.settings.get(self.layout_key, {})
         saved = saved.get(name, {}) if isinstance(saved, dict) else {}
         saved = saved if isinstance(saved, dict) else {}
         try:
-            measured = min(max(int(saved.get("width", width)), 168), 700)
+            if "logical_width" in saved:
+                measured = int(saved["logical_width"])
+            elif "width" in saved and self.layout_key not in ("batch_layout", "split_layout"):
+                scale = ctk.ScalingTracker.get_widget_scaling(self.master)
+                measured = round(int(saved["width"]) / scale)
+            else:
+                measured = width
         except (ValueError, TypeError):
             measured = width
+        measured = min(max(measured, minimum), 700)
         protocol = self.register(lambda: self.set_panel(name, "hidden"))
-        self.panels[name] = SidePanel(frame, title, side, width, measured, "", protocol, controls[0])
+        self.panels[name] = SidePanel(panel_frame, title, side, width, minimum, measured, "", protocol, controls[0])
         state = saved.get("state")
         self.set_panel(name, state if state in ("hidden", "floating") else "docked", persist=False)
-        if self.vertical:
-            frame.bind("<Configure>", lambda event: self._fit_vertical_panel(name), add="+")
-            content.bind("<Configure>", lambda event: self._fit_vertical_panel(name), add="+")
         return content
 
-    def _fit_vertical_panel(self, name):
-        panel = self.panels[name]
-        if panel.state == "docked":
-            minimum = max(panel.default_width, panel.frame.winfo_reqheight())
-            current_minimum = int(self.panecget(panel.frame, "minsize"))
-            if minimum != current_minimum:
-                self.paneconfigure(panel.frame, minsize=minimum, height=max(panel.width, minimum))
+    def _fit_docked_panels(self, _event=None):
+        docked = [panel for panel in self.panels.values() if panel.state == "docked"]
+        scale = ctk.ScalingTracker.get_widget_scaling(self.master)
+        sash_width = round(10 * scale)
+        center_minimum = round(self._CENTER_MIN * scale)
+        if int(self.cget("sashwidth")) != sash_width:
+            self.configure(sashwidth=sash_width)
+            self.paneconfigure(self.center, minsize=center_minimum)
+        available = (self.winfo_width() - center_minimum - len(docked) * sash_width) / scale
+        minimum = sum(panel.minimum for panel in docked)
+        flexible = sum(panel.width for panel in docked) - minimum
+        portion = max(0, min(1, (available - minimum) / flexible)) if flexible else 1
+        for panel in docked:
+            width = round((panel.minimum + (panel.width - panel.minimum) * portion) * scale)
+            minimum_width = round(panel.minimum * scale)
+            if int(self.panecget(panel.frame, "width")) != width or int(self.panecget(panel.frame, "minsize")) != minimum_width:
+                self.paneconfigure(panel.frame, width=width, minsize=minimum_width)
 
     def _arm_drag(self, event, name):
         self._drag_start = name, event.x_root, event.y_root
@@ -137,62 +161,62 @@ class DockWorkspace(tk.PanedWindow):
         if panel.state == state:
             return
         if panel.state == "docked":
-            width = self._pane_size(panel.frame)
-            if width >= 168:
-                panel.width = width
             self.forget(panel.frame)
         elif panel.state == "floating":
             self._wm("forget", panel)
         panel.state = state
         panel.float_button.configure(text="↙" if state == "floating" else "↗")
+        scale = ctk.ScalingTracker.get_widget_scaling(self.master)
         if state == "docked":
-            relative = {"before" if panel.side in {"left", "top"} else "after": self.center}
-            self.add(panel.frame, stretch="never", minsize=168,
-                     **{self._dimension(): panel.width}, **relative)
+            relative = {"before" if panel.side == "left" else "after": self.center}
+            self.add(panel.frame, stretch="never", minsize=round(panel.minimum * scale),
+                     width=round(panel.width * scale), **relative)
         elif state == "floating":
             self._wm("manage", panel)
             self._wm("withdraw", panel)
             self._wm("title", panel, f"框镜 · {panel.title}")
-            self._wm("minsize", panel, 185, 265)
+            self._wm("minsize", panel, round(panel.minimum * scale), round(320 * scale))
             self._wm("protocol", panel, "WM_DELETE_WINDOW", panel.protocol)
             x, y = position or (self.winfo_rootx() + 28, self.winfo_rooty() + 36)
-            size = "660x330" if self.vertical else f"{max(255, panel.width)}x430"
+            size = f"{round(max(255, panel.width) * scale)}x{round(490 * scale)}"
             self._wm("geometry", panel, f"{size}+{max(0, x)}+{max(0, y)}")
             if self.winfo_ismapped():
                 self._wm("deiconify", panel)
         if persist:
+            self._fit_docked_panels()
             self._persist()
+
+    def _begin_resize(self, event):
+        if self.identify(event.x, event.y):
+            self._widths_before_drag = {name: panel.frame.winfo_width() for name, panel in self.panels.items()
+                                        if panel.state == "docked"}
 
     def _store_widths(self, _event):
         changed = False
-        for panel in self.panels.values():
-            if panel.state == "docked":
-                width = self._pane_size(panel.frame)
-                if width >= 168 and panel.width != width:
-                    panel.width = width
-                    changed = True
+        before, self._widths_before_drag = self._widths_before_drag, {}
+        scale = ctk.ScalingTracker.get_widget_scaling(self.master)
+        for name, original in before.items():
+            panel = self.panels[name]
+            actual = panel.frame.winfo_width()
+            width = round(actual / scale)
+            if panel.state == "docked" and actual != original and width >= panel.minimum and panel.width != width:
+                panel.width = width
+                changed = True
         if changed:
             self._persist()
 
     def _persist(self):
-        self.host.settings[self.layout_key] = {name: {"state": panel.state, "width": panel.width}
+        self.host.settings[self.layout_key] = {name: {"state": panel.state, "logical_width": panel.width}
                                                for name, panel in self.panels.items()}
         if hasattr(self.host, "save_settings"):
             self.host.save_settings()
 
-    def _dimension(self):
-        return "height" if self.vertical else "width"
-
-    def _pane_size(self, frame):
-        return frame.winfo_height() if self.vertical else frame.winfo_width()
-
     def _map(self, event):
         if event.widget is self:
-            for name, panel in self.panels.items():
+            for panel in self.panels.values():
                 if panel.state == "floating":
                     self._wm("deiconify", panel)
-                elif self.vertical:
-                    self._fit_vertical_panel(name)
+            self._fit_docked_panels()
 
     def _unmap(self, event):
         if event.widget is self:
@@ -222,19 +246,19 @@ class DockWorkspace(tk.PanedWindow):
         for name, panel in self.panels.items():
             self.set_panel(name, "docked", persist=False)
             panel.width = panel.default_width
-            self.paneconfigure(panel.frame, **{self._dimension(): panel.width})
+        self._fit_docked_panels()
         self._persist()
 
     def apply_preferences(self):
         self.configure(bg=color("base"))
         self.center.configure(bg=color("base"))
         for panel in self.panels.values():
-            panel.frame.configure(bg=color("panel"))
+            panel.frame.configure(bg=color("panel"), highlightbackground=color("line"), highlightcolor=color("line"))
 
 
-class AnnotationPage(ctk.CTkFrame):
+class AnnotationPage(Page):
     def __init__(self, parent, host):
-        super().__init__(parent, fg_color=COLORS["base"], corner_radius=0)
+        super().__init__(parent, "手工标注")
         self.host = host
         self.dataset = self.current_sample = None
         self.boxes = self.shown_samples = ()
@@ -247,50 +271,48 @@ class AnnotationPage(ctk.CTkFrame):
         self._bindings = set()
         self._shortcut_tag = f"BoxLensAnnotation{str(self)}"
 
-        top = ctk.CTkFrame(self, fg_color="transparent")
-        top.pack(fill="x", padx=18, pady=(13, 8))
-        label(top, "手工标注", kind="title", anchor="w").pack(side="left")
-        self.save_button = button(top, "保存标注", self.save, kind="primary", width=89)
+        self.save_button = button(self.header, "保存标注", self.save, kind="primary", width=96)
         self.save_button.pack(side="right")
-        self.next_button = button(top, "下一张 →", lambda: self._step(1), width=77)
+        self.next_button = button(self.header, "下一张 →", self._step_next, width=80)
         self.next_button.pack(side="right", padx=(4, 8))
-        self.previous_button = button(top, "← 上一张", lambda: self._step(-1), width=77)
+        self.previous_button = button(self.header, "← 上一张", self._step_previous, width=80)
         self.previous_button.pack(side="right")
+        panels = button(self.header, "面板 ▾", lambda: self.workspace.menu(panels), kind="flat", width=67)
+        panels.pack(side="right", padx=(0, 5))
 
-        bar = ctk.CTkFrame(self, fg_color=COLORS["panel"], corner_radius=8)
-        bar.pack(fill="x", padx=18, pady=(0, 8))
-        self.mode = ctk.CTkSegmentedButton(bar, values=["选择", "矩形框"], command=self._draw_mode,
-                                           selected_color=COLORS["primary"], fg_color=COLORS["subtle"],
-                                           selected_hover_color=COLORS["hover_primary"],
-                                           unselected_color=COLORS["subtle"],
-                                           unselected_hover_color=COLORS["selected"])
+        bar = card(self.body)
+        bar.pack(fill="x", pady=(0, 11))
+        label(bar, "工具", kind="field").pack(side="left", padx=(13, 8))
+        self.mode = segmented(bar, ("选择", "矩形框"), self._draw_mode)
         self.mode.set("选择")
-        self.mode.pack(side="left", padx=(8, 7), pady=7)
-        self.draw_class = combo(bar, ("无类别",), width=140, command=self._draw_mode)
-        self.draw_class.pack(side="left", padx=(0, 8))
-        self.undo_button = button(bar, "撤销", self.undo, kind="flat", width=58)
-        self.undo_button.pack(side="left")
-        self.fit_button = button(bar, "适应窗口", self._fit, kind="flat", width=80)
-        self.fit_button.pack(side="left")
+        self.mode.pack(side="left", pady=8)
+        label(bar, "新框类别", kind="field").pack(side="left", padx=(14, 8))
+        self.draw_class = combo(bar, ("无类别",), width=126, command=self._draw_mode)
+        self.draw_class.pack(side="left")
+        self.fit_button = button(bar, "适应画布", self._fit, kind="flat", width=75)
+        self.fit_button.pack(side="right", padx=(1, 8))
+        self.undo_button = button(bar, "撤销", self.undo, kind="flat", width=53)
+        self.undo_button.pack(side="right")
         self.show_boxes = tk.BooleanVar(master=self, value=True)
         check(bar, "显示标注", variable=self.show_boxes, command=self._visibility,
-              width=90).pack(side="left", padx=(6, 0))
-        panels = button(bar, "面板 ▾", lambda: self.workspace.menu(panels), kind="flat", width=75)
-        panels.pack(side="right", padx=(0, 7))
+              width=88).pack(side="right", padx=(6, 3))
 
-        self.workspace = DockWorkspace(self, host, "annotation_layout")
-        self.workspace.pack(fill="both", expand=True, padx=18)
-        self.canvas = Canvas(self.workspace.center, on_selected=self._box_selected, on_changed=self._record_boxes)
-        self.canvas.pack(fill="both", expand=True)
-        self._sample_panel(self.workspace.add_side("samples", "图片样本", "left", 228))
-        self._property_panel(self.workspace.add_side("properties", "标注属性", "right", 224))
-        self.status = label(self, "", kind="caption", anchor="w")
-        self.status.pack(fill="x", padx=20, pady=(3, 7))
+        self.workspace = DockWorkspace(self.body, host, "annotation_layout")
+        self.workspace.pack(fill="both", expand=True)
+        stage = card(self.workspace.center)
+        stage.pack(fill="both", expand=True)
+        self.status = label(stage, "画布", kind="caption", anchor="w", width=1)
+        self.status.pack(fill="x", padx=10, pady=(6, 5))
+        self.canvas = Canvas(stage, on_selected=self._box_selected, on_changed=self._record_boxes)
+        self.canvas.pack(fill="both", expand=True, padx=5, pady=(0, 5))
+        self._sample_panel(self.workspace.add_side("samples", "图片样本", "left", 219))
+        self._property_panel(self.workspace.add_side("properties", "标注属性", "right", 217))
         self._tag_widgets(self)
         self.apply_preferences()
         self._filter()
 
     def _sample_panel(self, parent):
+        label(parent, "搜索图片路径", kind="field", anchor="w").pack(fill="x", pady=(0, 2))
         self.search_value = tk.StringVar(master=self)
         self.search_value.trace_add("write", self._schedule_filter)
         self.search = entry(parent, textvariable=self.search_value, placeholder_text="搜索图片路径", width=1)
@@ -300,19 +322,18 @@ class AnnotationPage(ctk.CTkFrame):
         self.state_labels = {**LABEL_NAMES, "negative": "已确认负样本", "issues": "有质检问题"}
         self.filter_state = combo(parent, ("所有状态", *self.state_labels.values()), command=self._filter, width=1)
         self._reset_filters()
-        for control in (self.filter_split, self.filter_class, self.filter_state):
+        for control in (self.filter_split, self.filter_state, self.filter_class):
             control.pack(fill="x", pady=(0, 5))
-        self.samples = Table(parent, ("图片", "状态"), (125, 74))
+        self.count = label(parent, "", kind="caption", anchor="w")
+        self.count.pack(side="bottom", fill="x", padx=4, pady=(4, 0))
+        self.samples = Table(parent, ("图片", "状态"), (104, 68), empty="暂无图片")
         self.samples.pack(fill="both", expand=True)
         self.samples.tree.bind("<<TreeviewSelect>>", self._sample_selected)
-        self.count = label(parent, "", kind="caption", anchor="w")
-        self.count.pack(fill="x", padx=4)
 
     def _property_panel(self, parent):
         parent.grid_columnconfigure(0, weight=1)
         parent.grid_rowconfigure(0, weight=1)
-        self.box_table = Table(parent, ("类别", "#"), (130, 40))
-        self.box_table.tree.configure(height=4)
+        self.box_table = Table(parent, ("类别", "编号"), (108, 48), height=4, empty="暂无标注框")
         self.box_table.grid(row=0, column=0, sticky="nsew")
         self.box_table.tree.bind("<<TreeviewSelect>>", self._table_selected)
         self.edit_class = combo(parent, ("无类别",), command=self._change_class, width=1)
@@ -324,8 +345,8 @@ class AnnotationPage(ctk.CTkFrame):
         self.negative_button = button(parent, "确认为负样本", self._toggle_negative)
         self.negative_button.grid(row=4, column=0, sticky="ew")
         label(parent, "质检问题", kind="caption", anchor="w").grid(row=5, column=0, sticky="ew", padx=3, pady=(6, 0))
-        self.issues = ctk.CTkTextbox(parent, width=1, height=61, fg_color=COLORS["subtle"],
-                                     text_color=COLORS["text"], corner_radius=7, wrap="word", state="disabled")
+        self.issues = ctk.CTkTextbox(parent, width=1, height=58, fg_color=COLORS["subtle"],
+                                     text_color=COLORS["text"], corner_radius=6, wrap="word", state="disabled")
         self.issues.grid(row=6, column=0, sticky="ew")
 
     def _tag_widgets(self, widget):
@@ -556,7 +577,7 @@ class AnnotationPage(ctk.CTkFrame):
             dirty = "  ·  未保存" if self.dirty else ""
             self.status.configure(text=f"{sample.key}  ·  {dimensions}  ·  {len(self.boxes)} 个框{dirty}")
         else:
-            self.status.configure(text="")
+            self.status.configure(text="画布")
 
     def _display_boxes(self, boxes):
         self.boxes = tuple(boxes)

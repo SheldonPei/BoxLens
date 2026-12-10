@@ -1,8 +1,11 @@
-"""Shared controls, colors, tables, and multi-file selection."""
+"""BoxLens desktop surfaces, controls, and tables."""
 
 from __future__ import annotations
 
 import math
+import os
+import subprocess
+import sys
 import tkinter as tk
 from tkinter import ttk
 
@@ -10,13 +13,22 @@ import customtkinter as ctk
 
 
 COLORS = {
-    "base": ("#f3f5f8", "#161a20"), "panel": ("#ffffff", "#1e242d"),
-    "subtle": ("#edf1f6", "#272f3b"), "line": ("#dbe2ea", "#364150"),
-    "text": ("#182335", "#eff4fc"), "muted": ("#546478", "#aab8c9"),
-    "primary": ("#005fb8", "#60cdff"), "on_primary": ("#ffffff", "#092235"),
-    "hover_primary": ("#004f9a", "#84daff"), "selected": ("#dcebf9", "#263e57"),
-    "danger": ("#b42325", "#ff9ba6"), "success": ("#10734a", "#7ce4ac"),
+    "base": ("#f3f5f8", "#161a20"),
+    "panel": ("#ffffff", "#1e242d"),
+    "subtle": ("#edf1f6", "#272f3b"),
+    "line": ("#dbe2ea", "#364150"),
+    "text": ("#182335", "#eff4fc"),
+    "muted": ("#546478", "#aab8c9"),
+    "primary": ("#005fb8", "#60cdff"),
+    "on_primary": ("#ffffff", "#092235"),
+    "hover_primary": ("#004f9a", "#84daff"),
+    "selected": ("#dcebf9", "#263e57"),
+    "danger": ("#b42325", "#ff9ba6"),
+    "canvas": ("#e8eef5", "#141b24"),
+    "canvas_grid": ("#d5dfeb", "#263448"),
 }
+
+PAGE_INSET = 26
 
 SPLIT_NAMES = {"": "未划分", "train": "训练集", "val": "验证集", "test": "测试集"}
 LABEL_NAMES = {"valid": "有标注", "missing": "标签缺失", "empty": "空标签", "invalid": "标签异常"}
@@ -40,61 +52,113 @@ def font(size=13, weight="normal"):
 
 
 def label(parent, text="", *, kind="body", **kwargs):
-    size, weight = {"title": (27, "bold"), "section": (16, "bold"), "caption": (11, "normal")}.get(kind, (13, "normal"))
+    size, weight = {
+        "title": (28, "bold"), "section": (15, "bold"), "caption": (12, "normal"),
+        "field": (12, "bold"), "metric": (29, "bold"),
+    }.get(kind, (13, "normal"))
     kwargs.setdefault("font", font(size, weight))
     kwargs.setdefault("text_color", COLORS["muted" if kind in {"muted", "caption"} else "text"])
+    kwargs.setdefault("height", size + 7)
     return ctk.CTkLabel(parent, text=text, **kwargs)
+
+
+def frame(parent, **kwargs):
+    kwargs.setdefault("fg_color", "transparent")
+    kwargs.setdefault("corner_radius", 0)
+    kwargs.setdefault("width", 1)
+    kwargs.setdefault("height", 1)
+    return ctk.CTkFrame(parent, **kwargs)
+
+
+class Button(ctk.CTkButton):
+    def __init__(self, parent, *, kind, **kwargs):
+        self._kind = kind
+        super().__init__(parent, **kwargs)
+        self.configure(state=self.cget("state"))
+
+    def configure(self, **kwargs):
+        if "state" in kwargs and self._kind == "primary":
+            enabled = kwargs["state"] != "disabled"
+            kwargs.setdefault("fg_color", COLORS["primary" if enabled else "subtle"])
+        super().configure(**kwargs)
 
 
 def button(parent, text, command=None, *, kind="secondary", **kwargs):
     background, foreground, hover = {
         "primary": ("primary", "on_primary", "hover_primary"),
-        "secondary": ("subtle", "text", "selected"),
+        "secondary": ("panel", "text", "subtle"),
         "flat": (None, "text", "subtle"),
         "danger": (None, "danger", "subtle"),
     }[kind]
     kwargs.setdefault("height", 34)
-    kwargs.setdefault("corner_radius", 7)
+    kwargs.setdefault("corner_radius", 6)
     kwargs.setdefault("width", 84)
     kwargs.setdefault("font", font(13, "bold" if kind == "primary" else "normal"))
     kwargs.setdefault("fg_color", COLORS[background] if background else "transparent")
     kwargs.setdefault("text_color", COLORS[foreground])
-    kwargs.setdefault("text_color_disabled", COLORS["on_primary" if kind == "primary" else "muted"])
+    kwargs.setdefault("text_color_disabled", COLORS["muted"])
     kwargs.setdefault("hover_color", COLORS[hover])
-    return ctk.CTkButton(parent, text=text, command=command, **kwargs)
+    if kind == "secondary":
+        kwargs.setdefault("border_width", 1)
+        kwargs.setdefault("border_color", COLORS["line"])
+    return Button(parent, kind=kind, text=text, command=command, **kwargs)
+
+
+class Entry(ctk.CTkEntry):
+    def __init__(self, parent, **kwargs):
+        kwargs.setdefault("height", 34)
+        kwargs.setdefault("font", font())
+        kwargs.setdefault("corner_radius", 6)
+        kwargs.setdefault("border_width", 1)
+        kwargs.setdefault("border_color", COLORS["line"])
+        kwargs.setdefault("text_color", COLORS["text"])
+        kwargs.setdefault("placeholder_text_color", COLORS["muted"])
+        kwargs.setdefault("fg_color", COLORS["panel"])
+        super().__init__(parent, **kwargs)
+
+    def _create_grid(self):
+        super()._create_grid()
+        # Center the native entry so it cannot cover the lower border at fractional DPI.
+        self._entry.grid_configure(sticky="ew")
 
 
 def entry(parent, **kwargs):
-    kwargs.setdefault("height", 35)
-    kwargs.setdefault("font", font())
-    kwargs.setdefault("corner_radius", 7)
-    kwargs.setdefault("border_width", 1)
-    kwargs.setdefault("border_color", COLORS["line"])
-    kwargs.setdefault("text_color", COLORS["text"])
-    kwargs.setdefault("fg_color", COLORS["panel"])
-    return ctk.CTkEntry(parent, **kwargs)
+    return Entry(parent, **kwargs)
+
+
+class ComboBox(ctk.CTkComboBox):
+    def __init__(self, parent, values, *, variable=None, **kwargs):
+        self.variable = variable if variable is not None else tk.StringVar(parent, value=values[0] if values else "")
+        super().__init__(parent, values=values, variable=self.variable, **kwargs)
+
+    def set(self, value):
+        self.variable.set(value)
 
 
 def combo(parent, values, **kwargs):
-    kwargs.setdefault("height", 35)
+    kwargs.setdefault("height", 34)
     kwargs.setdefault("state", "readonly")
     kwargs.setdefault("font", font())
     kwargs.setdefault("dropdown_font", font())
     kwargs.setdefault("fg_color", COLORS["panel"])
     kwargs.setdefault("border_color", COLORS["line"])
     kwargs.setdefault("border_width", 1)
-    kwargs.setdefault("button_color", COLORS["subtle"])
+    kwargs.setdefault("corner_radius", 6)
+    kwargs.setdefault("button_color", COLORS["line"])
     kwargs.setdefault("button_hover_color", COLORS["selected"])
     kwargs.setdefault("text_color", COLORS["text"])
+    kwargs.setdefault("text_color_disabled", COLORS["muted"])
     kwargs.setdefault("dropdown_fg_color", COLORS["panel"])
     kwargs.setdefault("dropdown_text_color", COLORS["text"])
     kwargs.setdefault("dropdown_hover_color", COLORS["selected"])
-    return ctk.CTkComboBox(parent, values=list(values), **kwargs)
+    return ComboBox(parent, list(values), **kwargs)
 
 
 def card(parent, **kwargs):
     kwargs.setdefault("fg_color", COLORS["panel"])
-    kwargs.setdefault("corner_radius", 11)
+    kwargs.setdefault("corner_radius", 9)
+    kwargs.setdefault("border_width", 1)
+    kwargs.setdefault("border_color", COLORS["line"])
     return ctk.CTkFrame(parent, **kwargs)
 
 
@@ -105,23 +169,30 @@ def check(parent, text, **kwargs):
     kwargs.setdefault("checkmark_color", COLORS["on_primary"])
     kwargs.setdefault("text_color", COLORS["text"])
     kwargs.setdefault("border_color", COLORS["muted"])
+    kwargs.setdefault("height", 25)
+    kwargs.setdefault("checkbox_width", 17)
+    kwargs.setdefault("checkbox_height", 17)
+    kwargs.setdefault("border_width", 1)
+    kwargs.setdefault("corner_radius", 4)
     return ctk.CTkCheckBox(parent, text=text, **kwargs)
 
 
-class NumberEntry(ctk.CTkEntry):
+def segmented(parent, values, command=None):
+    return ctk.CTkSegmentedButton(
+        parent, values=list(values), command=command, height=34, corner_radius=7, border_width=3,
+        fg_color=COLORS["subtle"], selected_color=COLORS["selected"], selected_hover_color=COLORS["selected"],
+        unselected_color=COLORS["subtle"], unselected_hover_color=COLORS["line"],
+        text_color=COLORS["text"], font=font(13, "bold"),
+    )
+
+
+class NumberEntry(Entry):
     """Plain editable number with range validation and optional keyboard steps."""
 
     def __init__(self, parent, value, *, minimum=None, maximum=None, step=1, decimals=None, **kwargs):
         self.minimum, self.maximum = minimum, maximum
         self.step, self.decimals = step, decimals
         self.variable = tk.StringVar(master=parent, value=self._format(value))
-        kwargs.setdefault("height", 35)
-        kwargs.setdefault("font", font())
-        kwargs.setdefault("corner_radius", 7)
-        kwargs.setdefault("border_width", 1)
-        kwargs.setdefault("border_color", COLORS["line"])
-        kwargs.setdefault("fg_color", COLORS["panel"])
-        kwargs.setdefault("text_color", COLORS["text"])
         super().__init__(parent, textvariable=self.variable, **kwargs)
         self.bind("<Up>", lambda event: self._nudge(1))
         self.bind("<Down>", lambda event: self._nudge(-1))
@@ -158,35 +229,74 @@ class NumberEntry(ctk.CTkEntry):
 
 def configure_tables(root):
     style = ttk.Style(root)
-    style.theme_use("clam")
+    if style.theme_use() != "clam":
+        style.theme_use("clam")
+    scale = ctk.ScalingTracker.get_widget_scaling(root)
     style.configure("BoxLens.Treeview", background=color("panel"), fieldbackground=color("panel"),
                     foreground=color("text"), bordercolor=color("line"), lightcolor=color("panel"),
-                    darkcolor=color("panel"), borderwidth=0, relief="flat", rowheight=31, font=(FONT, 10))
+                    darkcolor=color("panel"), borderwidth=0, relief="flat", rowheight=round(29 * scale),
+                    font=(FONT, -round(13 * scale)))
     style.configure("BoxLens.Treeview.Heading", background=color("subtle"), foreground=color("muted"),
-                    borderwidth=0, relief="flat", padding=(9, 8), font=(FONT, 10, "bold"))
+                    borderwidth=0, relief="flat", padding=(round(8 * scale), round(6 * scale)),
+                    font=(FONT, -round(12 * scale), "bold"))
     style.map("BoxLens.Treeview", background=[("selected", color("selected"))],
               foreground=[("selected", color("text"))])
     style.map("BoxLens.Treeview.Heading", background=[("active", color("subtle"))])
 
 
 class Table(ctk.CTkFrame):
-    def __init__(self, parent, headers, widths=None, *, multiple=False):
-        super().__init__(parent, fg_color=COLORS["panel"], corner_radius=8)
+    def __init__(self, parent, headers, widths=None, *, multiple=False, height=8, empty=""):
+        super().__init__(parent, width=1, height=1, fg_color=COLORS["panel"], corner_radius=7,
+                         border_width=1, border_color=COLORS["line"])
+        configure_tables(self)
         columns = tuple(str(index) for index in range(len(headers)))
         self.rowconfigure(0, weight=1)
         self.columnconfigure(0, weight=1)
         self.tree = ttk.Treeview(self, columns=columns, show="headings",
-                                 selectmode="extended" if multiple else "browse", style="BoxLens.Treeview")
-        self.tree.grid(row=0, column=0, sticky="nsew", padx=(2, 0), pady=(2, 2))
-        yscroll = ctk.CTkScrollbar(self, command=self.tree.yview, fg_color=COLORS["panel"],
+                                 selectmode="extended" if multiple else "browse", style="BoxLens.Treeview", height=height)
+        self.tree.grid(row=0, column=0, sticky="nsew", padx=(1, 0), pady=(1, 1))
+        yscroll = ctk.CTkScrollbar(self, command=self.tree.yview, fg_color=COLORS["panel"], width=10, height=1,
                                   button_color=COLORS["line"], button_hover_color=COLORS["muted"])
-        yscroll.grid(row=0, column=1, sticky="ns", padx=(0, 2))
+        yscroll.grid(row=0, column=1, sticky="ns", padx=(0, 1), pady=1)
         self.tree.configure(yscrollcommand=yscroll.set)
+        xscroll = ctk.CTkScrollbar(self, command=self.tree.xview, orientation="horizontal", width=1, height=10,
+                                  button_color=COLORS["line"], button_hover_color=COLORS["muted"])
+        xscroll.grid(row=1, column=0, sticky="ew", padx=(1, 0), pady=(0, 1))
+
+        def update_scrollbar(first, last):
+            xscroll.set(first, last)
+            if float(first) == 0 and float(last) == 1:
+                xscroll.grid_remove()
+            else:
+                xscroll.grid()
+
+        self.tree.configure(xscrollcommand=update_scrollbar)
+        scale = self._get_widget_scaling()
         for index, (key, title) in enumerate(zip(columns, headers)):
             self.tree.heading(key, text=title, anchor="w")
             width = widths[index] if widths else (210 if index == 0 else 104)
-            self.tree.column(key, width=width, minwidth=40, stretch=index == 0, anchor="w")
+            self.tree.column(key, width=round(width * scale), minwidth=round(40 * scale), stretch=index == 0, anchor="w")
         self.keys = {}
+        self.empty = label(self, kind="caption", text_color=COLORS["muted"], fg_color=COLORS["panel"],
+                           anchor="center", justify="center")
+        self.set_empty(empty)
+
+    def _set_scaling(self, widget_scaling, window_scaling):
+        ratio = widget_scaling / self._get_widget_scaling()
+        super()._set_scaling(widget_scaling, window_scaling)
+        if hasattr(self, "tree") and ratio != 1:
+            configure_tables(self)
+            for key in self.tree["columns"]:
+                width = round(self.tree.column(key, "width") * ratio)
+                minimum = round(self.tree.column(key, "minwidth") * ratio)
+                self.tree.column(key, width=width, minwidth=minimum)
+
+    def set_empty(self, message):
+        self.empty.configure(text=message)
+        if message and not self.keys:
+            self.empty.place(relx=.5, rely=.52, relwidth=.91, anchor="center")
+        else:
+            self.empty.place_forget()
 
     def set_rows(self, rows, keys=None):
         used = self.tree.get_children()
@@ -198,6 +308,7 @@ class Table(ctk.CTkFrame):
             identifier = str(index)
             self.tree.insert("", "end", iid=identifier, values=tuple("" if cell is None else cell for cell in row))
             self.keys[identifier] = key
+        self.set_empty(self.empty.cget("text"))
 
     def selected_keys(self):
         return [self.keys[iid] for iid in self.tree.selection() if iid in self.keys]
@@ -219,25 +330,38 @@ def dialog(parent, title, size):
     return window
 
 
+def open_local_path(path):
+    if sys.platform == "win32":
+        os.startfile(path)
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
+
+
 def choose_files(parent, samples, selected=()):
     samples = tuple(samples)
     known = {sample.key for sample in samples}
     chosen = known.intersection(selected)
     visible = []
     result = None
-    window = dialog(parent, "选择图片文件", "740x565")
-    window.minsize(560, 420)
-    label(window, "选择图片文件", kind="section").pack(anchor="w", padx=20, pady=(16, 3))
-    search = entry(window, placeholder_text="输入文件名或相对路径")
-    search.pack(fill="x", padx=20, pady=(0, 8))
-    actions = ctk.CTkFrame(window, fg_color="transparent")
-    actions.pack(fill="x", padx=20)
-    listing = Table(window, ("选中 · 文件", "划分", "框数"), widths=(390, 110, 70), multiple=True)
-    listing.pack(fill="both", expand=True, padx=20, pady=10)
-    bottom = ctk.CTkFrame(window, fg_color="transparent")
-    bottom.pack(fill="x", padx=20, pady=(0, 15))
+    window = dialog(parent, "选择图片文件", "750x565")
+    window.minsize(620, 420)
+    page = Page(window, "选择图片文件")
+    page.pack(fill="both", expand=True)
+    actions = frame(page.body)
+    actions.pack(fill="x", pady=(0, 9))
+    bulk = frame(actions)
+    bulk.pack(side="right", padx=(9, 0))
+    search = entry(actions, width=1, placeholder_text="输入文件名或相对路径")
+    search.pack(side="left", fill="x", expand=True)
+    bottom = frame(page.body)
+    bottom.pack(side="bottom", fill="x", pady=(9, 0))
     count = label(bottom, kind="caption")
     count.pack(side="left")
+    selection_actions = frame(page.body)
+    selection_actions.pack(side="bottom", fill="x", pady=(8, 0))
+    listing = Table(page.body, ("选中 · 文件", "划分", "框数"), (330, 107, 70), multiple=True,
+                    empty="没有匹配的图片")
+    listing.pack(fill="both", expand=True)
 
     def refresh(*_):
         remembered = set(listing.selected_keys())
@@ -270,13 +394,13 @@ def choose_files(parent, samples, selected=()):
         ("全选搜索结果", lambda: mark(sample.key for sample in visible)),
         ("全选全部", lambda: mark(known)),
         ("清空", lambda: mark(known, False)),
-        ("勾选高亮行", lambda: mark(listing.selected_keys())),
-        ("取消勾选高亮行", lambda: mark(listing.selected_keys(), False)),
     ):
-        button(actions, title, callback).pack(side="left", padx=(0, 6))
+        button(bulk, title, callback, width=64).pack(side="left", padx=(6, 0))
+    button(selection_actions, "取消勾选高亮行", lambda: mark(listing.selected_keys(), False)).pack(side="right")
+    button(selection_actions, "勾选高亮行", lambda: mark(listing.selected_keys())).pack(side="right", padx=(0, 6))
+    label(selection_actions, "Ctrl 多选 · Shift 连选 · 空格切换", kind="caption").pack(side="left")
     button(bottom, "应用选择", accept, kind="primary").pack(side="right")
     button(bottom, "取消", window.destroy, kind="flat").pack(side="right", padx=6)
-    label(bottom, "Ctrl 多选 · Shift 连选 · 空格切换", kind="caption").pack(side="right", padx=9)
     search.bind("<KeyRelease>", refresh)
     listing.tree.bind("<Control-a>", lambda event: mark(sample.key for sample in visible))
     listing.tree.bind("<space>", lambda event: mark(listing.selected_keys(), any(key not in chosen for key in listing.selected_keys())))
@@ -292,11 +416,15 @@ def choose_files(parent, samples, selected=()):
 
 class Page(ctk.CTkFrame):
     def __init__(self, parent, title, description=""):
-        super().__init__(parent, fg_color="transparent")
-        self.header = ctk.CTkFrame(self, fg_color="transparent")
-        self.header.pack(fill="x", padx=24, pady=(20, 3))
-        label(self.header, title, kind="title").pack(side="left")
+        super().__init__(parent, fg_color=COLORS["base"], corner_radius=0)
+        heading = frame(self)
+        heading.pack(fill="x", padx=PAGE_INSET, pady=(19, 16))
+        self.header = frame(heading)
+        self.header.pack(side="right", padx=(12, 0))
+        titles = frame(heading)
+        titles.pack(side="left", fill="x", expand=True)
+        label(titles, title, kind="title", anchor="w").pack(anchor="w")
         if description:
-            label(self, description, kind="muted", anchor="w").pack(fill="x", padx=24, pady=(0, 9))
-        self.body = ctk.CTkFrame(self, fg_color="transparent")
-        self.body.pack(fill="both", expand=True, padx=24, pady=(7, 20))
+            label(titles, description, kind="muted", anchor="w").pack(anchor="w", pady=(2, 0))
+        self.body = frame(self)
+        self.body.pack(fill="both", expand=True, padx=PAGE_INSET, pady=(0, 18))

@@ -13,9 +13,10 @@ from ..operations import plan_batch
 from ..split import SPLITS, load_groups, plan_split
 from .annotation import DockWorkspace
 from .common import (
-    COLORS, ISSUE_NAMES, SPLIT_NAMES, NumberEntry, Page, Table, button, card, check,
-    choose_files, combo, entry, label,
+    COLORS, ISSUE_NAMES, SPLIT_NAMES, NumberEntry, Page, Table,
+    button, card, check, choose_files, combo, entry, font, frame, label,
 )
+from .graphics import dataset_art, icon
 
 
 ACTIONS = {
@@ -49,44 +50,107 @@ def preview_rows(plan):
 class OverviewPage(Page):
     def __init__(self, parent, host):
         super().__init__(parent, "项目概览")
-        self.host = host
-        welcome = card(self.body)
-        welcome.pack(fill="x")
-        self.caption = label(welcome, "打开数据集开始工作", kind="section", anchor="w")
-        self.caption.pack(fill="x", padx=16, pady=(12, 0))
-        self.description = label(welcome, "支持 YOLO data.yaml，或含 images 和 classes.txt 的目录。", kind="muted", anchor="w")
-        self.description.pack(fill="x", padx=16, pady=(0, 8))
-        actions = ctk.CTkFrame(welcome, fg_color="transparent")
-        actions.pack(fill="x", padx=16, pady=(0, 14))
-        button(actions, "打开文件夹", host.choose_folder, kind="primary", width=105).pack(side="left")
-        button(actions, "选择 data.yaml", host.choose_yaml, width=115).pack(side="left", padx=8)
-        button(actions, "自定义路径", host.choose_paths, kind="flat", width=105).pack(side="left")
-        stats = ctk.CTkFrame(self.body, fg_color="transparent")
-        stats.pack(fill="x", pady=(13, 15))
+        self.welcome = frame(self.body)
+        self.welcome.pack(fill="both", expand=True)
+        hero = card(self.welcome, fg_color=COLORS["selected"], corner_radius=12)
+        hero.pack(fill="x")
+        hero.grid_columnconfigure(0, weight=1)
+        intro = frame(hero)
+        intro.grid(row=0, column=0, sticky="w", padx=(28, 12), pady=28)
+        label(intro, "打开数据集", font=font(34, "bold"), height=48).pack(anchor="w")
+        label(intro, "选择 YOLO 配置文件，或打开含 images/ 和 classes.txt 的目录。",
+              kind="muted", justify="left", anchor="w", wraplength=353).pack(anchor="w", pady=(8, 22))
+        actions = frame(intro)
+        actions.pack(anchor="w")
+        button(actions, "打开文件夹", host.choose_folder, kind="primary", width=111, height=38).pack(side="left")
+        button(actions, "选择 data.yaml", host.choose_yaml, width=115, height=38).pack(side="left", padx=8)
+        button(intro, "自定义数据路径  →", host.choose_paths, kind="flat", anchor="w", width=124,
+               text_color=COLORS["primary"], border_spacing=0).pack(anchor="w", pady=(7, 0))
+        label(hero, image=dataset_art()).grid(row=0, column=1, padx=(0, 25), pady=19)
+
+        shortcuts = frame(self.welcome)
+        shortcuts.pack(fill="x", pady=(16, 0))
+        for column, (key, name, description) in enumerate((
+            ("annotation", "手工标注", "绘制和编辑目标框"),
+            ("quality", "数据质检", "检查图片和标签问题"),
+            ("training", "模型训练", "使用本地权重微调 YOLO"),
+        )):
+            shortcuts.grid_columnconfigure(column, weight=1, uniform="shortcut")
+            tile = card(shortcuts)
+            tile.grid(row=0, column=column, sticky="nsew", padx=(0, 10) if column < 2 else 0)
+            button(tile, f"{name}  →", lambda key=key: host.show_page(key), kind="flat", image=icon(key, 19),
+                   anchor="w", border_spacing=3, font=font(15, "bold")).pack(fill="x", padx=12, pady=(10, 2))
+            label(tile, description, kind="caption", anchor="w").pack(fill="x", padx=15, pady=(0, 12))
+
+        self.summary = frame(self.body)
+        stats = frame(self.summary)
+        stats.pack(fill="x", pady=(0, 15))
         self.values = []
-        for index, title in enumerate(("图片", "标注框", "负样本", "质检问题")):
+        for index, (title, symbol) in enumerate((("图片", "image"), ("标注框", "annotation"),
+                                                 ("已确认负样本", "quality"), ("质检问题", "tasks"))):
             stats.grid_columnconfigure(index, weight=1, uniform="stats")
             tile = card(stats)
-            tile.grid(row=0, column=index, sticky="ew", padx=(0, 8) if index < 3 else 0)
-            label(tile, title, kind="muted").pack(anchor="w", padx=14, pady=(7, 0))
-            value = label(tile, "—", kind="title")
-            value.pack(anchor="w", padx=14, pady=(0, 7))
+            tile.grid(row=0, column=index, sticky="ew", padx=(0, 10) if index < 3 else 0)
+            heading = frame(tile)
+            heading.pack(fill="x", padx=15, pady=(12, 4))
+            label(heading, image=icon(symbol, 16)).pack(side="left", padx=(0, 7))
+            label(heading, title, kind="caption").pack(side="left")
+            value = label(tile, kind="metric")
+            value.pack(anchor="w", padx=15, pady=(0, 10))
             self.values.append(value)
-        label(self.body, "类别分布", kind="section").pack(anchor="w", pady=(0, 5))
-        self.table = Table(self.body, ("类别", "图片数", "框数"))
-        self.table.pack(fill="both", expand=True)
+
+        content = frame(self.summary)
+        content.pack(fill="both", expand=True)
+        content.grid_columnconfigure(0, weight=1)
+        content.grid_rowconfigure(0, weight=1)
+        distribution = card(content)
+        distribution.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        label(distribution, "类别分布", kind="section").pack(anchor="w", padx=15, pady=(12, 8))
+        self.table = Table(distribution, ("类别", "图片数", "框数"), (230, 88, 88), empty="数据集暂无类别")
+        self.table.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+
+        progress = card(content, width=253)
+        progress.grid(row=0, column=1, sticky="nsew")
+        progress.pack_propagate(False)
+        label(progress, "标注进度", kind="section").pack(anchor="w", padx=16, pady=(12, 10))
+        self.coverage = label(progress, kind="metric")
+        self.coverage.pack(anchor="w", padx=16)
+        self.coverage_bar = ctk.CTkProgressBar(progress, height=7, progress_color=COLORS["primary"],
+                                               fg_color=COLORS["line"])
+        self.coverage_bar.pack(fill="x", padx=16, pady=(9, 7))
+        self.coverage_label = label(progress, kind="caption", justify="left", anchor="w", wraplength=214)
+        self.coverage_label.pack(fill="x", padx=16, pady=(0, 16))
+        frame(progress, fg_color=COLORS["line"], height=1).pack(fill="x", padx=16)
+        label(progress, "各集合图片数", kind="field").pack(anchor="w", padx=16, pady=(12, 3))
+        self.splits = {}
+        for key in SPLIT_NAMES:
+            row = frame(progress)
+            row.pack(fill="x", padx=16, pady=2)
+            label(row, SPLIT_NAMES[key], kind="caption").pack(side="left")
+            self.splits[key] = label(row, kind="field")
+            self.splits[key].pack(side="right")
 
     def set_dataset(self, dataset):
-        self.caption.configure(text=dataset.root.name)
-        self.description.configure(text=f"{len(dataset.classes):,} 个类别")
-        counts, images = Counter(), Counter()
+        self.welcome.pack_forget()
+        self.summary.pack(fill="both", expand=True)
+        counts, images, splits = Counter(), Counter(), Counter()
+        labeled = negatives = 0
         for sample in dataset.samples:
             counts.update(box.class_id for box in sample.boxes)
             images.update({box.class_id for box in sample.boxes})
-        for item, total in zip(self.values, (len(dataset.samples), sum(counts.values()),
-                                            sum(sample.negative for sample in dataset.samples), len(dataset.issues))):
+            splits[sample.split] += 1
+            labeled += sample.label_state == "valid" and not sample.negative
+            negatives += sample.negative
+        total_images = len(dataset.samples)
+        for item, total in zip(self.values, (total_images, sum(counts.values()), negatives, len(dataset.issues))):
             item.configure(text=f"{total:,}")
         self.table.set_rows((name, images[index], counts[index]) for index, name in enumerate(dataset.classes))
+        ratio = (labeled + negatives) / total_images if total_images else 0
+        self.coverage.configure(text=f"{ratio:.0%}" if total_images else "—")
+        self.coverage_bar.set(ratio)
+        self.coverage_label.configure(text=f"{labeled + negatives:,} / {total_images:,} 张有有效标签或已确认为负样本")
+        for key, widget in self.splits.items():
+            widget.configure(text=f"{splits[key]:,}")
 
 
 class QualityPage(Page):
@@ -94,30 +158,54 @@ class QualityPage(Page):
         super().__init__(parent, "数据质检")
         self.host, self.dataset = host, None
         self.visible = ()
-        toggle = button(self.header, "面板 ▾", lambda: self.workspace.menu(toggle), kind="flat")
+        self.scan_button = button(self.header, "完整性扫描", lambda: host.rescan(
+            duplicates=self.duplicates.get(), verify_images=True),
+                                  kind="primary", state="disabled", width=98)
+        self.scan_button.pack(side="right")
+        self.export_button = button(self.header, "导出 CSV", self.export, state="disabled", width=93)
+        self.export_button.pack(side="right", padx=8)
+        toggle = button(self.header, "面板 ▾", lambda: self.workspace.menu(toggle), kind="flat", width=67)
         toggle.pack(side="right")
-        bar = ctk.CTkFrame(self.body, fg_color="transparent")
-        bar.pack(fill="x", pady=(0, 10))
+
+        bar = card(self.body)
+        bar.pack(fill="x", pady=(0, 12))
         self.filter_value = tk.StringVar(value="所有问题", master=self)
-        self.filter = combo(bar, ("所有问题",), variable=self.filter_value, command=self.refresh)
-        self.filter.pack(side="left")
+        label(bar, "问题类型", kind="field").pack(side="left", padx=(14, 8))
+        self.filter = combo(bar, ("所有问题",), variable=self.filter_value, command=self.refresh, width=154)
+        self.filter.pack(side="left", pady=9)
         self.duplicates = tk.BooleanVar(master=self)
-        check(bar, "检查完全重复的图片", variable=self.duplicates).pack(side="left", padx=12)
-        button(bar, "重新扫描", lambda: host.rescan(duplicates=self.duplicates.get())).pack(side="right")
-        button(bar, "导出 CSV", self.export).pack(side="right", padx=6)
+        check(bar, "查找内容完全相同的图片", variable=self.duplicates).pack(side="right", padx=14)
         self.workspace = DockWorkspace(self.body, host, "quality_layout")
         self.workspace.pack(fill="both", expand=True)
-        self.table = Table(self.workspace.center, ("路径", "问题", "行", "说明"), widths=(290, 111, 46, 150))
-        self.table.pack(fill="both", expand=True)
+        listing = card(self.workspace.center)
+        listing.pack(fill="both", expand=True)
+        heading = frame(listing)
+        heading.pack(fill="x", padx=15, pady=(12, 8))
+        label(heading, "问题清单", kind="section").pack(side="left")
+        self.issue_count = label(heading, kind="caption")
+        self.issue_count.pack(side="right")
+        self.table = Table(listing, ("路径", "问题", "行", "说明"), (177, 107, 42, 145))
+        self.table.pack(fill="both", expand=True, padx=12, pady=(0, 12))
         self.table.tree.bind("<<TreeviewSelect>>", self.show_details)
         self.table.tree.bind("<Double-Button-1>", lambda event: self.jump())
         self.table.tree.bind("<Return>", lambda event: self.jump())
-        footer = self.workspace.add_side("issue", "问题详情", "right", 233)
-        self.details = label(footer, "打开数据集后可查看问题列表。", kind="muted", anchor="nw", justify="left", wraplength=180)
-        self.details.pack(fill="both", expand=True, padx=6, pady=(6, 0))
-        self.jump_button = button(footer, "定位到标注", self.jump, state="disabled", width=105)
-        self.jump_button.pack(fill="x", padx=6, pady=(4, 8))
-        footer.bind("<Configure>", lambda event: self.details.configure(wraplength=max(130, event.width - 12)))
+        inspector = self.workspace.add_side("issue", "问题详情", "right", 245, minimum=210)
+        self.jump_button = button(inspector, "在标注页打开  →", self.jump, state="disabled", width=132)
+        self.jump_button.pack(side="bottom", fill="x", padx=7, pady=(4, 7))
+        self.issue_title = label(inspector, kind="section", anchor="nw", justify="left", wraplength=180)
+        self.issue_title.pack(fill="x", padx=7, pady=(7, 4))
+        self.issue_path = label(inspector, kind="caption", anchor="nw", justify="left", wraplength=180)
+        self.issue_path.pack(fill="x", padx=7)
+        self.details = label(inspector, kind="muted", anchor="nw", justify="left", wraplength=180)
+        self.details.pack(fill="x", padx=7, pady=(10, 7))
+
+        def fit_details(event):
+            scale = ctk.ScalingTracker.get_widget_scaling(inspector)
+            for widget in (self.issue_title, self.issue_path, self.details):
+                widget.configure(wraplength=max(100, round(event.width / scale) - 17))
+
+        inspector.bind("<Configure>", fit_details)
+        self.refresh()
 
     def reset_layout(self):
         self.workspace.reset()
@@ -127,6 +215,7 @@ class QualityPage(Page):
 
     def set_dataset(self, dataset):
         self.dataset = dataset
+        self.scan_button.configure(state="normal")
         names = ["所有问题", *sorted({ISSUE_NAMES.get(issue.code, issue.code) for issue in dataset.issues})]
         self.filter.configure(values=names)
         if self.filter_value.get() not in names:
@@ -137,17 +226,31 @@ class QualityPage(Page):
         name = self.filter_value.get()
         self.visible = tuple(issue for issue in self.dataset.issues
                              if name == "所有问题" or name == ISSUE_NAMES.get(issue.code, issue.code)) if self.dataset else ()
-        self.table.set_rows((item.path, ISSUE_NAMES.get(item.code, item.code), item.line, item.message)
+        self.table.set_rows((self._display_path(item), ISSUE_NAMES.get(item.code, item.code), item.line, item.message)
                             for item in self.visible)
+        self.table.set_empty("打开数据集后可检查图片与标签" if self.dataset is None else "当前筛选无问题")
+        self.issue_count.configure(text=f"{len(self.visible):,} 条问题" if self.dataset is not None else "")
+        self.export_button.configure(state="normal" if self.visible else "disabled")
         self.show_details()
 
     def current(self):
         keys = self.table.selected_keys()
         return self.visible[keys[0]] if keys else None
 
+    def _display_path(self, issue):
+        try:
+            return Path(issue.path).relative_to(self.dataset.root).as_posix()
+        except ValueError:
+            return issue.path
+
     def show_details(self, *_):
         issue = self.current()
-        self.details.configure(text=issue.message if issue else f"{len(self.visible):,} 条问题")
+        self.issue_title.configure(text=ISSUE_NAMES.get(issue.code, issue.code) if issue else "未选择问题")
+        path = self._display_path(issue) if issue else ""
+        if issue and issue.line is not None:
+            path = f"{path}\n第 {issue.line} 行"
+        self.issue_path.configure(text=path)
+        self.details.configure(text=issue.message if issue else "选择一条问题查看原因。" if self.visible else "")
         self.jump_button.configure(state="normal" if issue and issue.sample_key else "disabled")
 
     def jump(self):
@@ -180,16 +283,18 @@ class BatchPage(Page):
     scopes = ("整个数据集", "标注页当前筛选", "自选文件")
 
     def __init__(self, parent, host):
-        super().__init__(parent, "批量操作")
+        super().__init__(parent, "批量操作", "预览标签变更，再写回原数据或导出副本。")
         self.host, self.dataset, self.plan = host, None, None
         self.selection = ()
-        button(self.header, "操作历史", host.show_history).pack(side="right")
-        self.workspace = DockWorkspace(self.body, host, "batch_layout", vertical=True)
+        self.run = button(self.header, "生成预览", self.preview, kind="primary", width=99)
+        self.run.pack(side="right")
+        button(self.header, "操作历史", host.show_history).pack(side="right", padx=(0, 8))
+        self.workspace = DockWorkspace(self.body, host, "batch_layout")
         self.workspace.pack(fill="both", expand=True)
-        panels = button(self.header, "面板 ▾", lambda: self.workspace.menu(panels), kind="flat")
-        panels.pack(side="right", padx=7)
-        form = self.workspace.add_side("options", "操作参数", "top", 170)
-        form.grid_columnconfigure((1, 3), weight=1, uniform="batch")
+        panels = button(self.header, "面板 ▾", lambda: self.workspace.menu(panels), kind="flat", width=67)
+        panels.pack(side="right")
+        form = self.workspace.add_side("options", "操作设置", "left", 257, minimum=232)
+        form.grid_columnconfigure(0, weight=1)
         self.action = combo(form, ACTIONS, command=self.invalidate)
         self.scope = combo(form, self.scopes, command=self.invalidate)
         self.source = combo(form, ("",), command=self.invalidate)
@@ -200,30 +305,30 @@ class BatchPage(Page):
         for index, (title, control) in enumerate((("操作", self.action), ("范围", self.scope),
                                                   ("原类别", self.source), ("目标类别", self.target),
                                                   ("新名称", self.name), ("编号顺序", self.order))):
-            row, side = divmod(index, 2)
-            col = side * 2
-            caption = label(form, title, kind="muted")
-            caption.grid(row=row, column=col, padx=(13, 6), pady=5, sticky="w")
-            control.grid(row=row, column=col + 1, padx=(0, 12), pady=5, sticky="ew")
+            caption = label(form, title, kind="field")
+            caption.grid(row=2 * index, column=0, padx=7, pady=(4, 3), sticky="w")
+            control.grid(row=2 * index + 1, column=0, padx=7, pady=(0, 9), sticky="ew")
             self.fields[control] = caption
         self.name.bind("<KeyRelease>", self.invalidate)
         self.order.bind("<KeyRelease>", self.invalidate)
-        self.pick = button(form, "选择多个文件…", self.choose, width=126)
-        self.pick.grid(row=3, column=1, sticky="w", pady=(3, 9))
-        self.count = label(form, kind="muted")
-        self.count.grid(row=3, column=3, sticky="w")
-        bar = ctk.CTkFrame(self.workspace.center, fg_color="transparent")
-        bar.pack(fill="x", pady=(0, 8))
-        self.run = button(bar, "生成预览", self.preview, kind="primary")
-        self.run.pack(side="left")
-        self.caption = label(bar, kind="muted", anchor="w")
-        self.caption.pack(side="left", fill="x", expand=True, padx=10)
+        self.pick = button(form, "选择多个文件…", self.choose, width=125)
+        self.pick.grid(row=12, column=0, sticky="ew", padx=7, pady=(4, 3))
+        self.count = label(form, kind="caption", anchor="w")
+        self.count.grid(row=13, column=0, sticky="ew", padx=7)
+
+        preview = card(self.workspace.center)
+        preview.pack(fill="both", expand=True)
+        label(preview, "变更预览", kind="section").pack(anchor="w", padx=15, pady=(12, 6))
+        self.caption = label(preview, kind="caption", anchor="w", width=1)
+        self.caption.pack(fill="x", padx=15, pady=(0, 8))
+        self.table = Table(preview, ("图片", "原框数", "新框数", "计划变更"), (185, 67, 67, 153))
+        self.table.pack(fill="both", expand=True, padx=12)
+        bar = frame(preview)
+        bar.pack(fill="x", padx=12, pady=11)
         self.write = button(bar, "就地应用", lambda: self.apply(True), kind="danger")
         self.write.pack(side="right")
         self.copy = button(bar, "导出副本", lambda: self.apply(False))
-        self.copy.pack(side="right", padx=6)
-        self.table = Table(self.workspace.center, ("图片", "原框数", "新框数", "计划变更"), widths=(360, 73, 73, 220))
-        self.table.pack(fill="both", expand=True)
+        self.copy.pack(side="right", padx=(0, 7))
         self.invalidate()
 
     def reset_layout(self):
@@ -279,6 +384,7 @@ class BatchPage(Page):
         self.caption.configure(text="请先打开数据集。" if not self.dataset else
                                "类别表变更应用于整个数据集。" if whole else "核对预览后再应用。")
         self.table.set_rows(())
+        self.table.set_empty("选择操作和范围后生成预览" if self.dataset else "打开数据集后可预览变更")
 
     def preview(self):
         if self.dataset is None:
@@ -310,6 +416,7 @@ class BatchPage(Page):
     def show_plan(self, plan):
         self.plan = plan
         self.table.set_rows(preview_rows(plan))
+        self.table.set_empty("当前范围内无变更")
         mapping = " · " + "，".join(f"{old} → {new}" for old, new in plan.mapping) if plan.mapping else ""
         self.caption.configure(text=plan_caption(plan) + mapping)
         self.write.configure(state="normal" if plan.changes and plan.action not in GLOBAL else "disabled")
@@ -322,20 +429,25 @@ class BatchPage(Page):
 
 class SplitPage(Page):
     def __init__(self, parent, host):
-        super().__init__(parent, "数据集划分", "预览训练、验证和测试集，再导出独立的数据集副本。")
+        super().__init__(parent, "数据集划分", "按比例分配训练集、验证集和测试集。")
         self.host, self.dataset, self.plan = host, None, None
-        self.workspace = DockWorkspace(self.body, host, "split_layout", vertical=True)
+        self.workspace = DockWorkspace(self.body, host, "split_layout")
         self.workspace.pack(fill="both", expand=True)
-        panels = button(self.header, "面板 ▾", lambda: self.workspace.menu(panels), kind="flat")
+        self.run = button(self.header, "生成预览", self.preview, kind="primary", width=98, state="disabled")
+        self.run.pack(side="right")
+        self.export = button(self.header, "导出数据集…", lambda: host.save_split(self.plan), state="disabled", width=117)
+        self.export.pack(side="right", padx=8)
+        panels = button(self.header, "面板 ▾", lambda: self.workspace.menu(panels), kind="flat", width=67)
         panels.pack(side="right")
-        self.options = self.workspace.add_side("options", "划分参数", "top", 179)
+        self.options = self.workspace.add_side("options", "划分参数", "left", 259, minimum=232)
+        self.options.grid_columnconfigure((0, 1), weight=1, uniform="split")
         self.ratios = []
         for index, (title, default) in enumerate(zip(("训练集 (%)", "验证集 (%)", "测试集 (%)", "随机种子"), (80, 10, 10, 42))):
-            self.options.grid_columnconfigure(index, weight=1, uniform="split")
-            label(self.options, title, kind="muted", anchor="w").grid(
-                row=0, column=index, sticky="ew", padx=12, pady=(9, 2))
-            field = NumberEntry(self.options, default, minimum=0, maximum=100 if index < 3 else 2**31 - 1)
-            field.grid(row=1, column=index, sticky="ew", padx=12, pady=(0, 8))
+            row, column = divmod(index, 2)
+            label(self.options, title, kind="field", anchor="w").grid(
+                row=2 * row, column=column, sticky="ew", padx=7, pady=(4, 3))
+            field = NumberEntry(self.options, default, minimum=0, maximum=100 if index < 3 else 2**31 - 1, width=1)
+            field.grid(row=2 * row + 1, column=column, sticky="ew", padx=7, pady=(0, 9))
             field.variable.trace_add("write", self.invalidate)
             if index < 3:
                 self.ratios.append(field)
@@ -343,34 +455,32 @@ class SplitPage(Page):
                 self.seed = field
         self.groups = tk.StringVar(master=self)
         self.groups.trace_add("write", self.invalidate)
-        group = ctk.CTkFrame(self.options, fg_color="transparent")
-        group.grid(row=2, column=0, columnspan=4, sticky="ew", padx=12, pady=(1, 7))
-        self.group_path = entry(group)
-        self.group_path.insert(0, "分组 CSV（可选）")
+        label(self.options, "分组 CSV（可选）", kind="field").grid(row=4, column=0, columnspan=2, sticky="w",
+                                                                  padx=7, pady=(8, 3))
+        self.group_path = entry(self.options, width=1)
+        self.group_path.insert(0, "未选择文件")
         self.group_path.configure(state="readonly")
-        self.group_path.pack(side="left", fill="x", expand=True)
+        self.group_path.grid(row=5, column=0, columnspan=2, sticky="ew", padx=7)
         self.groups.trace_add("write", self._display_group_path)
-        button(group, "分组 CSV…", self.choose_groups, width=110).pack(side="left", padx=6)
-        button(group, "清除", lambda: self.groups.set(""), kind="flat", width=55).pack(side="left")
+        group = frame(self.options)
+        group.grid(row=6, column=0, columnspan=2, sticky="ew", padx=7, pady=(6, 12))
+        button(group, "选择 CSV…", self.choose_groups, width=100).pack(side="left")
+        button(group, "清除", lambda: self.groups.set(""), kind="flat", width=52).pack(side="left", padx=5)
         self.include = tk.BooleanVar(master=self, value=True)
         check(self.options, "纳入尚未复核的无框图片", variable=self.include, command=self.invalidate).grid(
-            row=3, column=0, columnspan=4, sticky="w", padx=12, pady=(0, 9))
-        self.commands = ctk.CTkFrame(self.workspace.center, fg_color="transparent")
-        self.commands.pack(fill="x", pady=10)
-        self.run = button(self.commands, "生成划分预览", self.preview, kind="primary", width=122, state="disabled")
-        self.run.pack(side="left")
-        self.caption = label(self.commands, "打开数据集后即可预览。", kind="muted", anchor="w")
-        self.caption.pack(side="left", fill="x", expand=True, padx=10)
-        self.export = button(self.commands, "导出数据集…", lambda: host.save_split(self.plan), state="disabled", width=117)
-        self.export.pack(side="right")
-        self.summary = Table(self.workspace.center, ("集合", "图片数", "占比", "框数", "覆盖类别", "负样本"),
-                             (130, 75, 75, 75, 100, 90))
-        self.summary.configure(height=137)
-        self.summary.pack(fill="x", pady=(0, 8))
-        self.summary.pack_propagate(False)
-        self.summary.grid_propagate(False)
-        self.files = Table(self.workspace.center, ("图片", "集合", "组标识 / 排除原因"), (370, 106, 211))
-        self.files.pack(fill="both", expand=True)
+            row=7, column=0, columnspan=2, sticky="w", padx=7, pady=(0, 9))
+
+        results = card(self.workspace.center)
+        results.pack(fill="both", expand=True)
+        label(results, "划分结果", kind="section").pack(anchor="w", padx=15, pady=(12, 4))
+        self.caption = label(results, "打开数据集后可生成预览。", kind="caption", anchor="w", width=1)
+        self.caption.pack(fill="x", padx=15, pady=(0, 8))
+        self.summary = Table(results, ("集合", "图片数", "占比", "框数", "覆盖类别", "负样本"),
+                             (75, 62, 57, 52, 77, 64), height=3, empty="暂无划分结果")
+        self.summary.pack(fill="x", padx=12)
+        label(results, "图片分配", kind="section").pack(anchor="w", padx=15, pady=(12, 5))
+        self.files = Table(results, ("图片", "集合", "组标识 / 排除原因"), (170, 79, 161), empty="暂无图片分配")
+        self.files.pack(fill="both", expand=True, padx=12, pady=(0, 12))
 
     def reset_layout(self):
         self.workspace.reset()
@@ -401,7 +511,7 @@ class SplitPage(Page):
     def _display_group_path(self, *_):
         self.group_path.configure(state="normal")
         self.group_path.delete(0, "end")
-        self.group_path.insert(0, self.groups.get() or "分组 CSV（可选）")
+        self.group_path.insert(0, self.groups.get() or "未选择文件")
         self.group_path.configure(state="readonly")
 
     def preview(self):

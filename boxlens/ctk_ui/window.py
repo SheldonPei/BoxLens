@@ -13,24 +13,30 @@ import customtkinter as ctk
 from PIL import ImageTk
 
 from ..data import Cancelled, file_digest, image_signature, refresh_sample_label, scan_dataset
+from ..evaluation import EvaluationResult
 from ..operations import OperationResult, export_batch, history, plan_edit, restore_operation, write_in_place
 from ..split import export_dataset
 from ..state import Project, load_negatives, save_negatives
 from ..training import TrainingResult
-from .activity import DesktopNotifications, Jobs, brand_image
+from .activity import DesktopNotifications, Jobs
 from .ai import AIPage
 from .annotation import AnnotationPage
-from .common import COLORS, Table, button, color, configure_tables, dialog, entry, label
+from .common import (
+    COLORS, PAGE_INSET,
+    Page, Table, button, card, color, configure_tables, dialog, entry, font, frame, label,
+)
+from .evaluation import EvaluationPage
 from .github import ModelCatalogPage
+from .graphics import brand_image, icon
 from .pages import BatchPage, OverviewPage, QualityPage, SplitPage, operation_name, plan_caption, preview_rows
 from .settings import SettingsWindow
 from .training import TrainingPage
 
 
 NAVIGATION = (
-    ("overview", "项目概览"), ("annotation", "手工标注"), ("quality", "数据质检"),
-    ("batch", "批量操作"), ("split", "数据集划分"), ("ai", "AI 标注"),
-    ("training", "模型训练"), ("models", "模型库"),
+    ("数据集", (("overview", "项目概览"), ("annotation", "手工标注"), ("quality", "数据质检"),
+              ("batch", "批量操作"), ("split", "数据集划分"))),
+    ("模型", (("ai", "AI 标注"), ("training", "模型训练"), ("evaluation", "测试集评估"), ("models", "模型库"))),
 )
 
 
@@ -43,7 +49,10 @@ class MainWindow(ctk.CTk):
         self.settings = self._load_settings()
         ctk.set_appearance_mode(self.settings["appearance"])
         self.title("框镜 BoxLens")
-        self.geometry("1320x850")
+        scale = self._get_window_scaling()
+        width = min(1320, max(1010, int((self.winfo_screenwidth() - 50) / scale)))
+        height = min(850, max(650, int((self.winfo_screenheight() - 95) / scale)))
+        self.geometry(f"{width}x{height}")
         self.minsize(1010, 650)
         self.configure(fg_color=COLORS["base"])
         self.brand_photo = ImageTk.PhotoImage(brand_image(), master=self)
@@ -62,7 +71,7 @@ class MainWindow(ctk.CTk):
         self._build()
         self.apply_appearance()
         self.show_page("overview")
-        self.after(1250, self._watch_theme)
+        self._theme_watch = self.after(1250, self._watch_theme)
 
     def _load_settings(self):
         default = {
@@ -140,33 +149,25 @@ class MainWindow(ctk.CTk):
     def _build(self):
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(1, weight=1)
-        sidebar = ctk.CTkFrame(self, fg_color=COLORS["panel"], corner_radius=0, width=192)
-        sidebar.grid(row=0, column=0, rowspan=3, sticky="nsew")
-        sidebar.grid_propagate(False)
-        sidebar.grid_columnconfigure(0, weight=1)
-        sidebar.grid_rowconfigure(11, weight=1)
-        brand = ctk.CTkFrame(sidebar, fg_color="transparent")
-        brand.grid(row=0, column=0, sticky="ew", padx=15, pady=(19, 17))
-        self.brand = ctk.CTkImage(brand_image(), size=(31, 31))
-        label(brand, "", image=self.brand).pack(side="left")
-        label(brand, "框镜 BoxLens", kind="section").pack(side="left", padx=7)
-        self.navigation = {}
-        for row, (key, name) in enumerate(NAVIGATION, 1):
-            control = button(sidebar, name, lambda value=key: self.show_page(value), kind="flat",
-                             anchor="w", width=145, height=35)
-            control.grid(row=row, column=0, padx=11, pady=2, sticky="ew")
-            self.navigation[key] = control
-        button(sidebar, "设置", self.show_settings, kind="flat", anchor="w").grid(
-            row=12, column=0, padx=11, pady=(3, 12), sticky="ew")
+        self._build_navigation()
 
-        top = ctk.CTkFrame(self, fg_color=COLORS["panel"], corner_radius=0)
-        top.grid(row=0, column=1, sticky="ew", padx=(1, 0))
-        label(top, "数据集", kind="caption").pack(side="left", padx=(23, 7), pady=12)
-        self.project_label = label(top, "尚未打开", kind="body", anchor="w")
-        self.project_label.pack(side="left", fill="x", expand=True)
-        self.opener = button(top, "打开数据集 ▾", self.show_open_menu, kind="primary", width=124)
-        self.opener.pack(side="right", padx=22, pady=10)
-        self.container = ctk.CTkFrame(self, fg_color=COLORS["base"], corner_radius=0)
+        top = frame(self, fg_color=COLORS["panel"])
+        top.grid(row=0, column=1, sticky="ew")
+        top.grid_columnconfigure(2, weight=1)
+        label(top, "", image=icon("folder", 19), width=20).grid(row=0, column=0, padx=(PAGE_INSET, 8))
+        label(top, "当前数据集", kind="caption").grid(row=0, column=1, padx=(0, 12))
+        self.project_label = label(top, "未打开", kind="field", anchor="w", width=1)
+        self.project_label.grid(row=0, column=2, sticky="ew", padx=(0, 10))
+        button(top, "任务中心", self.show_activity, kind="flat", image=icon("tasks", 16), width=92).grid(
+            row=0, column=3, padx=(0, 8))
+        self.opener = button(top, "打开文件夹…", self.choose_folder, kind="primary", width=105)
+        self.opener.grid(row=0, column=4, padx=(0, 8), pady=10)
+        self.yaml_opener = button(top, "打开 YAML…", self.choose_yaml, width=97)
+        self.yaml_opener.grid(row=0, column=5, padx=(0, 8), pady=10)
+        self.paths_opener = button(top, "自定义路径…", self.choose_paths, kind="flat", width=94)
+        self.paths_opener.grid(row=0, column=6, padx=(0, PAGE_INSET), pady=10)
+        frame(top, fg_color=COLORS["line"], height=1).grid(row=1, column=0, columnspan=7, sticky="ew")
+        self.container = frame(self, fg_color=COLORS["base"])
         self.container.grid(row=1, column=1, sticky="nsew")
         self.container.grid_columnconfigure(0, weight=1)
         self.container.grid_rowconfigure(0, weight=1)
@@ -174,23 +175,61 @@ class MainWindow(ctk.CTk):
             key: page(self.container, self)
             for key, page in (("overview", OverviewPage), ("annotation", AnnotationPage),
                               ("quality", QualityPage), ("batch", BatchPage), ("split", SplitPage),
-                              ("ai", AIPage), ("training", TrainingPage), ("models", ModelCatalogPage))
+                              ("ai", AIPage), ("training", TrainingPage), ("evaluation", EvaluationPage),
+                              ("models", ModelCatalogPage))
         }
         self.annotation = self.pages["annotation"]
         self.active_page = None
-        self.cover = ctk.CTkFrame(self.container, fg_color=COLORS["base"], corner_radius=0)
-        self.cover_title = label(self.cover, "", kind="section")
-        self.cover_title.place(relx=.5, rely=.41, anchor="center")
-        label(self.cover, "任务执行中，可在下方查看进度。", kind="muted").place(relx=.5, rely=.47, anchor="center")
+        self.cover = frame(self.container, fg_color=COLORS["base"])
+        waiting = card(self.cover)
+        waiting.place(relx=.5, rely=.44, anchor="center")
+        label(waiting, "", image=icon("tasks", 30)).pack(pady=(24, 6))
+        self.cover_title = label(waiting, "", kind="section", width=260)
+        self.cover_title.pack(padx=18, pady=(0, 24))
 
-        footer = ctk.CTkFrame(self, fg_color=COLORS["panel"], height=46, corner_radius=0)
-        footer.grid(row=2, column=1, sticky="ew", padx=(1, 0))
-        self.status = label(footer, "就绪", kind="caption", anchor="w")
-        self.status.pack(side="left", padx=(17, 6), fill="x", expand=True)
-        button(footer, "任务中心", self.show_activity, kind="flat", width=90).pack(side="right", padx=(3, 16), pady=5)
-        self.cancel_button = button(footer, "取消", self.cancel_job, kind="flat", width=56)
+        status_bar = frame(self, fg_color=COLORS["panel"])
+        status_bar.grid(row=2, column=1, sticky="ew")
+        frame(status_bar, fg_color=COLORS["line"], height=1).pack(fill="x")
+        footer = frame(status_bar, height=33)
+        footer.pack(fill="x", padx=PAGE_INSET)
+        footer.pack_propagate(False)
+        frame(footer, width=7, height=7, corner_radius=4, fg_color=COLORS["primary"]).pack(side="left", padx=(0, 8))
+        self.status = label(footer, "就绪", kind="caption", anchor="w", width=1)
+        self.status.pack(side="left", padx=(0, 6), fill="x", expand=True)
+        self.cancel_button = button(footer, "取消", self.cancel_job, kind="flat", width=55, height=26)
         self.task_count = label(footer, kind="caption")
-        self.progress = ctk.CTkProgressBar(footer, height=7, width=122, progress_color=COLORS["primary"])
+        self.progress = ctk.CTkProgressBar(footer, height=6, width=116, fg_color=COLORS["line"],
+                                           progress_color=COLORS["primary"])
+
+    def _build_navigation(self):
+        sidebar = frame(self, fg_color=COLORS["panel"], width=198)
+        sidebar.grid(row=0, column=0, rowspan=3, sticky="nsew")
+        sidebar.pack_propagate(False)
+        frame(sidebar, width=1, fg_color=COLORS["line"]).place(relx=1, relheight=1, anchor="ne")
+        brand = frame(sidebar)
+        brand.pack(fill="x", padx=17, pady=(15, 24))
+        self.brand = ctk.CTkImage(brand_image(), size=(33, 33))
+        label(brand, image=self.brand).pack(side="left")
+        label(brand, "框镜 BoxLens", font=font(16, "bold")).pack(side="left", padx=9)
+
+        self.navigation = {}
+        for group, pages in NAVIGATION:
+            label(sidebar, group, kind="caption").pack(anchor="w", padx=22, pady=(0, 5))
+            for key, name in pages:
+                control = self._nav_button(sidebar, key, name, lambda value=key: self.show_page(value))
+                control.pack(fill="x", padx=12, pady=2)
+                self.navigation[key] = control
+            frame(sidebar, height=13).pack(fill="x")
+
+        button_row = frame(sidebar)
+        button_row.pack(side="bottom", fill="x", padx=12, pady=(0, 13))
+        frame(button_row, height=1, fg_color=COLORS["line"]).pack(fill="x", padx=3, pady=(0, 9))
+        self._nav_button(button_row, "settings", "设置", self.show_settings).pack(fill="x")
+
+    @staticmethod
+    def _nav_button(parent, key, name, command):
+        return button(parent, name, command, kind="flat", anchor="w", height=36, width=166,
+                      image=icon(key, 17, COLORS["muted"]), font=font(13), border_spacing=10)
 
     @property
     def busy(self):
@@ -198,27 +237,15 @@ class MainWindow(ctk.CTk):
 
     def show_page(self, key):
         if self.active_page:
-            self.pages[self.active_page].grid_remove()
-            self.navigation[self.active_page].configure(fg_color="transparent")
+            self.pages[self.active_page].grid_forget()
+            self.navigation[self.active_page].configure(fg_color="transparent", text_color=COLORS["text"], font=font(13))
         self.active_page = key
         if key == "models":
             self.pages[key].sync_repository()
-        self.navigation[key].configure(fg_color=COLORS["selected"])
+        self.navigation[key].configure(fg_color=COLORS["selected"], text_color=COLORS["primary"], font=font(13, "bold"))
         self.pages[key].grid(row=0, column=0, sticky="nsew")
         if self.busy and self.jobs.current[3]:
             self.cover.lift()
-
-    def show_open_menu(self):
-        menu = tk.Menu(self, tearoff=False, background=color("panel"), foreground=color("text"),
-                       activebackground=color("selected"), activeforeground=color("text"))
-        for name, command in (("打开数据集文件夹…", self.choose_folder), ("打开 data.yaml…", self.choose_yaml),
-                              ("自定义数据路径…", self.choose_paths)):
-            menu.add_command(label=name, command=command)
-        try:
-            menu.tk_popup(self.opener.winfo_rootx(), self.opener.winfo_rooty() + self.opener.winfo_height())
-        finally:
-            menu.grab_release()
-            menu.destroy()
 
     def apply_appearance(self):
         ctk.set_appearance_mode(self.settings["appearance"])
@@ -226,7 +253,7 @@ class MainWindow(ctk.CTk):
 
     def _watch_theme(self):
         self._apply_native_style()
-        self.after(1250, self._watch_theme)
+        self._theme_watch = self.after(1250, self._watch_theme)
 
     def _apply_native_style(self):
         mode = ctk.get_appearance_mode()
@@ -278,6 +305,8 @@ class MainWindow(ctk.CTk):
 
     def job_started(self, title, blocking):
         self.opener.configure(state="disabled")
+        self.yaml_opener.configure(state="disabled")
+        self.paths_opener.configure(state="disabled")
         if blocking:
             self.cover_title.configure(text=title)
             self.cover.place(relwidth=1, relheight=1)
@@ -286,6 +315,7 @@ class MainWindow(ctk.CTk):
         for control in (self.cancel_button, self.task_count, self.progress):
             control.pack(side="right", padx=4)
         self.cancel_button.configure(state="normal")
+        self.refresh_activity()
         self.job_progress(0, 0, "正在准备")
 
     def job_progress(self, current, total, message):
@@ -308,6 +338,8 @@ class MainWindow(ctk.CTk):
         self.progress.stop()
         self.progress.configure(mode="determinate")
         self.opener.configure(state="normal")
+        self.yaml_opener.configure(state="normal")
+        self.paths_opener.configure(state="normal")
         for control in (self.cancel_button, self.task_count, self.progress):
             control.pack_forget()
         status, detail = "已完成", "完成"
@@ -319,6 +351,8 @@ class MainWindow(ctk.CTk):
             status = "部分完成" if value.failed or value.pending else status
         elif isinstance(value, TrainingResult):
             detail = f"{value.epochs_completed} 轮 · {value.directory}"
+        elif isinstance(value, EvaluationResult):
+            detail = f"已评估 {len(value.images):,} 张 · 跳过 {len(value.skipped):,} 张"
         elif isinstance(value, Path):
             detail = str(value)
         self.notice(f"{title}  ·  {detail}")
@@ -329,23 +363,31 @@ class MainWindow(ctk.CTk):
     def cancel_job(self):
         self.cancel_button.configure(state="disabled")
         self.jobs.cancel()
+        if self.activity_window and self.activity_window.winfo_exists():
+            self.activity_cancel.configure(state="disabled")
 
     def show_activity(self):
         if self.activity_window and self.activity_window.winfo_exists():
             self.activity_window.lift()
             return
-        window = self.activity_window = dialog(self, "任务中心", "730x435")
-        self.activity_context = label(window, "", kind="muted", anchor="w", wraplength=640)
-        self.activity_context.pack(fill="x", padx=16, pady=12)
-        self.activity_table = Table(window, ("任务", "状态", "结果", "时间"), (160, 74, 310, 80))
-        self.activity_table.pack(fill="both", expand=True, padx=16, pady=(0, 12))
-        button(window, "取消当前任务", self.cancel_job, width=128).pack(side="right", padx=16, pady=(0, 12))
+        window = self.activity_window = dialog(self, "任务中心", "750x435")
+        page = Page(window, "任务中心")
+        page.pack(fill="both", expand=True)
+        self.activity_cancel = button(page.header, "取消当前任务", self.cancel_job, width=115)
+        self.activity_cancel.pack()
+        self.activity_context = label(page.body, "", kind="muted", anchor="w", wraplength=640)
+        self.activity_context.pack(fill="x", pady=(0, 8))
+        self.activity_table = Table(page.body, ("任务", "状态", "结果", "时间"), (150, 74, 300, 78),
+                                    empty="本次运行暂无任务记录")
+        self.activity_table.pack(fill="both", expand=True)
         self.refresh_activity()
 
     def refresh_activity(self):
         if self.activity_window and self.activity_window.winfo_exists():
             self.activity_context.configure(text=self.status.cget("text") if self.busy else "当前没有运行中的任务")
             self.activity_table.set_rows(self.jobs.entries)
+            running = self.busy and not self.jobs.current[-1].is_set()
+            self.activity_cancel.configure(state="normal" if running else "disabled")
 
     def choose_folder(self):
         if self.busy:
@@ -364,15 +406,20 @@ class MainWindow(ctk.CTk):
     def choose_paths(self):
         if self.busy:
             return
-        window = dialog(self, "自定义数据路径", "705x270")
+        window = dialog(self, "自定义数据路径", "704x303")
+        window.minsize(580, 282)
+        page = Page(window, "自定义数据路径")
+        page.pack(fill="both", expand=True)
+        form = card(page.body)
+        form.pack(fill="x")
         fields = []
         for i, title in enumerate(("图片目录", "标签目录", "类别表")):
-            row = ctk.CTkFrame(window, fg_color="transparent")
-            row.pack(fill="x", padx=16, pady=(10, 0))
+            row = frame(form)
+            row.pack(fill="x", padx=13, pady=(10, 0) if i < 2 else (10, 12))
             value = tk.StringVar(master=window)
             fields.append(value)
-            label(row, title, width=72, anchor="w").pack(side="left")
-            entry(row, textvariable=value).pack(side="left", fill="x", expand=True)
+            label(row, title, kind="field", width=70, anchor="w").pack(side="left")
+            entry(row, textvariable=value, width=1).pack(side="left", fill="x", expand=True)
 
             def select(var=value, mode=i):
                 path = (filedialog.askopenfilename(parent=window, filetypes=[("类别表", "*.txt *.yaml *.yml")])
@@ -391,7 +438,8 @@ class MainWindow(ctk.CTk):
             window.destroy()
             self._open_project(Project(images, images, labels, classes))
 
-        button(window, "打开", apply, kind="primary").pack(side="right", padx=16, pady=10)
+        button(page.header, "打开数据集", apply, kind="primary", width=98).pack(side="right")
+        button(page.header, "取消", window.destroy, kind="flat", width=56).pack(side="right", padx=(0, 7))
         window.grab_set()
 
     def open_path(self, path):
@@ -411,11 +459,12 @@ class MainWindow(ctk.CTk):
 
         self._scan(project, False, finish)
 
-    def _scan(self, project, duplicates, finish):
+    def _scan(self, project, duplicates, finish, *, verify_images=False):
         directory = project.state_dir(self.state_root / "projects")
         self.start_job("扫描数据集", lambda progress, stop:
                        scan_dataset(project.source, **project.scan_options(), negatives=load_negatives(directory),
-                                    find_duplicates=duplicates, progress=progress, cancelled=stop), finish)
+                                    find_duplicates=duplicates, verify_images=verify_images,
+                                    progress=progress, cancelled=stop), finish)
 
     def _state_dir(self):
         return self.project.state_dir(self.state_root / "projects")
@@ -430,11 +479,11 @@ class MainWindow(ctk.CTk):
         self.title(f"框镜 BoxLens — {dataset.root.name}")
         self.project_label.configure(text=dataset.root.name)
 
-    def rescan(self, *, duplicates=None):
+    def rescan(self, *, duplicates=None, verify_images=False):
         if self.project and not self.busy and self.annotation.discard_if_confirmed():
             if duplicates is not None:
                 self.duplicates = duplicates
-            self._scan(self.project, self.duplicates, self._set_dataset)
+            self._scan(self.project, self.duplicates, self._set_dataset, verify_images=verify_images)
 
     def show_issue(self, issue):
         if issue.sample_key and self.annotation.focus_sample(issue.sample_key, issue.line):
@@ -551,8 +600,11 @@ class MainWindow(ctk.CTk):
 
     def _history_dialog(self, records):
         window = dialog(self, "操作历史", "790x450")
-        listing = Table(window, ("时间", "操作", "完成", "失败", "未处理", "可恢复"), (178, 156, 68, 68, 80, 85))
-        listing.pack(fill="both", expand=True, padx=14, pady=14)
+        page = Page(window, "操作历史")
+        page.pack(fill="both", expand=True)
+        listing = Table(page.body, ("时间", "操作", "完成", "失败", "未处理", "可恢复"), (178, 156, 68, 68, 80, 85),
+                        empty="此数据集暂无操作记录")
+        listing.pack(fill="both", expand=True)
         listing.set_rows((item.timestamp, operation_name(item.action), item.applied, item.failed, item.pending,
                           "是" if item.restorable else "否") for item in records)
 
@@ -568,7 +620,14 @@ class MainWindow(ctk.CTk):
                            restore_operation(directory, identifier, progress=progress, cancelled=stop), self._write_finished,
                            notify=True)
 
-        button(window, "恢复所选操作", restore, kind="primary", width=122).pack(side="right", padx=14, pady=(0, 12))
+        restore_button = button(page.header, "恢复所选操作", restore, kind="primary", width=122, state="disabled")
+        restore_button.pack(side="right")
+
+        def update_restore(_event):
+            keys = listing.selected_keys()
+            restore_button.configure(state="normal" if keys and records[keys[0]].restorable else "disabled")
+
+        listing.tree.bind("<<TreeviewSelect>>", update_restore)
         window.grab_set()
 
     def confirm_checkpoint(self, path):
@@ -586,30 +645,37 @@ class MainWindow(ctk.CTk):
             self.trusted_checkpoints.add(key)
         return True
 
-    def use_model(self, path, purpose):
+    def use_model(self, path, purpose, *, data_yaml=None):
         if purpose == "training":
             self.pages["training"].set_weights(path)
             self.show_page("training")
         elif purpose == "ai":
             self.pages["ai"].set_model(path)
             self.show_page("ai")
+        elif purpose == "evaluation":
+            page = self.pages["evaluation"]
+            if data_yaml is not None:
+                page.set_source(data_yaml)
+            page.set_model(path)
+            self.show_page("evaluation")
 
     def show_ai_preview(self, plan):
         if not plan.changes:
             self.notice("没有可写入的候选框，请检查类别映射和所选范围。")
             return
         window = dialog(self, "AI 标注写入预览", "755x475")
-        label(window, plan_caption(plan), kind="section").pack(anchor="w", padx=14, pady=12)
-        listing = Table(window, ("图片", "原框数", "新框数", "变更"))
+        page = Page(window, "AI 标注写入预览", plan_caption(plan))
+        page.pack(fill="both", expand=True)
+        listing = Table(page.body, ("图片", "原框数", "新框数", "变更"))
         listing.set_rows(preview_rows(plan))
-        listing.pack(fill="both", expand=True, padx=14)
+        listing.pack(fill="both", expand=True)
 
         def apply(inplace):
             window.destroy()
             self.apply_batch(plan, inplace=inplace)
 
-        button(window, "导出副本", lambda: apply(False), kind="primary").pack(side="right", padx=14, pady=10)
-        button(window, "就地应用", lambda: apply(True), kind="danger").pack(side="right")
+        button(page.header, "导出副本", lambda: apply(False), kind="primary").pack(side="right")
+        button(page.header, "就地应用", lambda: apply(True), kind="danger").pack(side="right", padx=(0, 7))
         window.grab_set()
 
     def close(self):
@@ -619,5 +685,6 @@ class MainWindow(ctk.CTk):
             self.destroy()
 
     def destroy(self):
+        self.after_cancel(self._theme_watch)
         self.notifications.close()
         super().destroy()

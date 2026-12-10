@@ -50,14 +50,16 @@ def propose_mapping(model_classes: Sequence[str], dataset_classes: Sequence[str]
     }
 
 
-def _intersection_over_union(a: Box, b: Box) -> float:
+def intersection_over_union(a: Box | Prediction, b: Box | Prediction) -> float:
+    if (a.cx, a.cy, a.width, a.height) == (b.cx, b.cy, b.width, b.height):
+        return 1.0
     width = min(a.cx + a.width / 2, b.cx + b.width / 2) - max(a.cx - a.width / 2, b.cx - b.width / 2)
     height = min(a.cy + a.height / 2, b.cy + b.height / 2) - max(a.cy - a.height / 2, b.cy - b.height / 2)
     if width <= 0 or height <= 0:
         return 0.0
     intersection = width * height
     union = a.width * a.height + b.width * b.height - intersection
-    return intersection / union if union > 0 else 0.0
+    return min(1.0, intersection / union) if union > 0 else 0.0
 
 
 def map_predictions(
@@ -86,7 +88,7 @@ def map_predictions(
             candidate = Box(target, prediction.cx, prediction.cy, prediction.width, prediction.height)
             if validate_box(candidate, class_count):
                 continue
-            if any(box.class_id == target and (box == candidate or _intersection_over_union(box, candidate) >= overlap)
+            if any(box.class_id == target and (box == candidate or intersection_over_union(box, candidate) >= overlap)
                    for box in accepted):
                 continue
             accepted.append(candidate)
@@ -111,7 +113,7 @@ def _load_detector(path: Path):
     return model
 
 
-def _read_image(sample: Sample) -> Image.Image:
+def read_sample_image(sample: Sample) -> Image.Image:
     if sample.image_size is None:
         raise ValueError("扫描时无法读取图片，请重新扫描。")
     if image_signature(sample.image_path) != sample.image_signature:
@@ -180,8 +182,8 @@ def predict_dataset(
     for index, sample in enumerate(items, start=1):
         check_cancelled()
         try:
-            image = _read_image(sample)
-        except (ValueError, OSError, Image.DecompressionBombError) as exc:
+            image = read_sample_image(sample)
+        except (ValueError, OSError, SyntaxError, Image.DecompressionBombError) as exc:
             skipped.append((sample.key, str(exc)))
         else:
             with image:

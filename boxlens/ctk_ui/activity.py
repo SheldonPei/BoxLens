@@ -6,9 +6,8 @@ import sys
 from threading import Event, Thread
 from time import monotonic
 
-from PIL import Image, ImageDraw
-
 from ..data import Cancelled
+from .graphics import brand_image
 
 
 class Jobs:
@@ -75,16 +74,6 @@ class Jobs:
             elif not isinstance(value, Cancelled):
                 self.root.report_error(str(value))
             return
-
-
-def brand_image():
-    image = Image.new("RGBA", (64, 64))
-    draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle((0, 0, 63, 63), radius=15, fill="#005fb8")
-    for x, y, sx, sy in ((15, 15, 1, 1), (49, 15, -1, 1), (15, 49, 1, -1), (49, 49, -1, -1)):
-        draw.line((x + 10 * sx, y, x, y, x, y + 10 * sy), fill="#ffffff", width=3)
-    draw.ellipse((27, 27, 37, 37), fill="#a4e3ff")
-    return image
 
 
 class DesktopNotifications:
