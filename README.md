@@ -1,13 +1,42 @@
-# 框镜 BoxLens
+<h1 align="center">
+  <img src="docs/assets/boxlens-cover.webp" alt="框镜 BoxLens" width="1600">
+</h1>
 
-框镜是 Windows 11 上的本地 YOLO 目标检测工作台。桌面界面使用 CustomTkinter，并通过 pywinstyles 适配 Windows 窗口外观。从导入、手工或 AI 标注、质检、批量整理、划分到模型训练，可以在同一个应用中完成。
+<p align="center">
+  在 Windows 11 上完成图片标注、数据质检、数据集划分和 YOLO 模型训练。
+</p>
+
+<p align="center">
+  <strong><a href="#在-windows-上运行">快速开始 →</a></strong>
+  &nbsp;·&nbsp;
+  <a href="#功能一览">功能一览</a>
+  &nbsp;·&nbsp;
+  <a href="#使用流程">使用流程</a>
+  &nbsp;·&nbsp;
+  <a href="LICENSE">Apache 2.0</a>
+</p>
+
+<img src="docs/assets/boxlens-annotation.webp" alt="BoxLens 手工标注界面，左侧是图片列表，中间是带标注框的齿轮示例，右侧是类别和标注详情" width="1600">
+
+<p align="center"><sub>BoxLens 手工标注界面。齿轮素材由 <a href="https://commons.wikimedia.org/wiki/File:Gears-686316.jpg">TheDigitalArtist</a> 以 CC0 授权提供。</sub></p>
+
+## 功能一览
+
+| 功能 | 操作 |
+| --- | --- |
+| **手工与 AI 标注** | 在画布上绘制和编辑检测框，或载入 YOLO `.pt` / `.onnx` 模型生成候选框，复核后写入。 |
+| **质检与批量整理** | 找出缺失标签、异常标注和重复图片。批量修改前可预览，就地写入的标签可恢复。 |
+| **数据集划分** | 按比例、随机种子和分组划分训练集、验证集与测试集，导出 YOLO 目录和划分清单。 |
+| **本地模型训练** | 设置训练参数和运行设备，在任务中心查看进度，并取用输出权重。 |
 
 ## 在 Windows 上运行
 
-需要 64 位 Python 3.11 或更新版本。在项目目录打开 PowerShell。
+在 Windows 11 上安装 Git 和 64 位 Python 3.11 或更新版本，然后在 PowerShell 中运行以下命令。
 
 ```powershell
-py -3.11 -m venv .venv
+git clone https://github.com/SheldonPei/BoxLens.git
+cd BoxLens
+py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .
 .\.venv\Scripts\python.exe -m boxlens
 ```
@@ -27,6 +56,9 @@ py -3.11 -m venv .venv
 
 ## 使用流程
 
+<details>
+<summary>查看各环节的操作步骤</summary>
+
 1. **打开数据集**。选择 `data.yaml`，或打开含 `images/` 和 `classes.txt` 的目录。没有标签的图片可直接绘制，首次保存会创建对应的标签文件。也可在「自定义数据路径」指定图片目录、标签目录和 TXT 或 YAML 类别表。
 2. **手工标注**。选择图片和新框类别，在画布拖动绘框。关闭绘制模式可选框、拖动和调整四角。两侧面板可拖动、浮动或关闭，可在「面板」菜单重新打开。左下角「设置 → 标注与快捷键」可配置十字线、框宽、标签字号、前景背景颜色、不透明度和按键。
 3. **数据质检**。区分缺失标签、空文件、异常行和已确认负样本。双击问题跳转到对应图片。可按需查找内容完全相同的重复图片并导出 CSV。
@@ -44,6 +76,8 @@ train/camera-a/0002.jpg,video-a
 train/camera-b/0001.jpg,video-b
 ```
 
+</details>
+
 ## 权重仓库与应用更新
 
 1. 在 GitHub 新建一个公开仓库，例如 `SheldonPei/BoxLens-Models`。在仓库的 **Releases → Draft a new release** 创建带版本标签的发布，例如 `v1.0.0`。
@@ -55,6 +89,8 @@ train/camera-b/0001.jpg,video-b
 在「设置 → 常规」可开启或关闭 Windows 任务通知。系统可能因专注模式等原因隐藏通知，任务中心会保留本次运行的任务结果。
 
 ## 开发和构建
+
+桌面界面使用 CustomTkinter 和 pywinstyles 适配 Windows 窗口外观。
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
