@@ -3,35 +3,38 @@
 </h1>
 
 <p align="center">
-  在 Windows 11 上完成图片标注、数据质检、数据集划分和 YOLO 模型训练。
+  <strong>Windows 11 上的本地 YOLO 目标检测工作台</strong><br>
+  标注 → 质检 → 划分 → 训练 → 测试集评估
 </p>
 
 <p align="center">
   <strong><a href="#在-windows-上运行">快速开始 →</a></strong>
   &nbsp;·&nbsp;
+  <a href="#界面预览">界面预览</a>
+  &nbsp;·&nbsp;
   <a href="#功能一览">功能一览</a>
   &nbsp;·&nbsp;
-  <a href="#使用流程">使用流程</a>
-  &nbsp;·&nbsp;
-  <a href="LICENSE">Apache 2.0</a>
+  <a href="https://github.com/SheldonPei/BoxLens/issues">问题反馈</a>
 </p>
 
-<img src="docs/assets/boxlens-annotation.webp" alt="BoxLens 手工标注界面，左侧是图片列表，中间是带标注框的齿轮示例，右侧是类别和标注详情" width="1600">
+## 界面预览
 
-<p align="center"><sub>BoxLens 手工标注界面。齿轮素材由 <a href="https://commons.wikimedia.org/wiki/File:Gears-686316.jpg">TheDigitalArtist</a> 以 CC0 授权提供。</sub></p>
+![BoxLens 手工标注界面。中央画布显示带检测框的齿轮，左右面板分别显示图片和标注详情。](docs/assets/boxlens-annotation.webp)
 
-## 功能一览
+<details>
+<summary>查看测试集评估界面</summary>
 
-| 功能 | 操作 |
-| --- | --- |
-| **手工与 AI 标注** | 在画布上绘制和编辑检测框，或载入 YOLO `.pt` / `.onnx` 模型生成候选框，复核后写入。 |
-| **质检与批量整理** | 找出缺失标签、异常标注和重复图片。批量修改前可预览，就地写入的标签可恢复。 |
-| **数据集划分** | 按比例、随机种子和分组划分训练集、验证集与测试集，导出 YOLO 目录和划分清单。 |
-| **本地模型训练** | 设置训练参数和运行设备，在任务中心查看进度，并取用输出权重。 |
+![BoxLens 测试集评估界面。四宫格分别显示真实标注、正确检出、误检和漏检。](docs/assets/boxlens-evaluation.webp)
+
+截图使用齿轮示例和演示预测。
+
+</details>
+
+<sub>封面与截图所用齿轮素材来自 TheDigitalArtist（CC0）。<a href="https://commons.wikimedia.org/wiki/File:Gears-686316.jpg">查看素材来源</a></sub>
 
 ## 在 Windows 上运行
 
-在 Windows 11 上安装 Git 和 64 位 Python 3.11 或更新版本，然后在 PowerShell 中运行以下命令。
+在 Windows 11 上安装 Git 和 64 位 Python 3.11 或更新版本。在 PowerShell 中运行以下命令。
 
 ```powershell
 git clone https://github.com/SheldonPei/BoxLens.git
@@ -41,9 +44,9 @@ py -m venv .venv
 .\.venv\Scripts\python.exe -m boxlens
 ```
 
-环境配置完成后可双击 `run-boxlens.cmd`。也可以把数据集目录或 `data.yaml` 路径作为 `python -m boxlens` 的参数。
+启动后选择 **打开文件夹** 或 **打开 YAML** 导入数据集。以后可双击 `run-boxlens.cmd` 启动，也可以把数据集目录或 `data.yaml` 路径作为 `python -m boxlens` 的参数。
 
-### 启用本地 AI 标注和训练
+### 启用 AI 标注、训练和评估
 
 在同一个虚拟环境中安装 CPU 版 PyTorch 与 AI 依赖。使用 CUDA 时，应按 [PyTorch 安装指南](https://pytorch.org/get-started/locally/) 选择适配驱动的 PyTorch 和 TorchVision 安装命令。
 
@@ -53,6 +56,16 @@ py -m venv .venv
 ```
 
 支持 Ultralytics YOLO Detection 的 `.pt` 和其导出的 `.onnx` 检测模型。AI 页可调整置信度、NMS IoU 和推理尺寸，预览每张图片的候选框，在类别映射中处理名称不同的类别。带固定输入尺寸的 ONNX 模型使用导出时的输入尺寸。PyTorch 检查点应来自自己的训练或可信来源。
+
+## 功能一览
+
+| 功能 | 操作 |
+| --- | --- |
+| **手工与 AI 标注** | 绘制和编辑检测框，或载入 `.pt` / `.onnx` 模型生成候选框，复核后写入。 |
+| **质检与批量整理** | 找出缺失标签、异常标注和重复图片。预览批量修改，并从操作历史恢复就地写入的标签。 |
+| **数据集划分** | 按比例、随机种子和分组拆分训练集、验证集与测试集，导出 YOLO 目录和划分清单。 |
+| **本地模型训练** | 设置训练参数和运行设备，在任务中心查看进度并获取输出权重。 |
+| **测试集评估** | 逐图核对真实标注、正确检出、误检和漏检，导出带框对照图与 CSV / JSON 报告。 |
 
 ## 使用流程
 
