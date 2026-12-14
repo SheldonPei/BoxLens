@@ -10,11 +10,12 @@ import customtkinter as ctk
 
 from ..data import Cancelled
 from ..operations import plan_batch
+from ..similarity import find_similar_images
 from ..split import SPLITS, load_groups, plan_split
 from .annotation import DockWorkspace
 from .common import (
     COLORS, ISSUE_NAMES, SPLIT_NAMES, NumberEntry, Page, Table,
-    button, card, check, choose_files, combo, entry, font, frame, label,
+    button, card, check, choose_files, combo, dialog, entry, font, frame, label,
 )
 from .graphics import dataset_art, icon
 
@@ -164,6 +165,8 @@ class QualityPage(Page):
         self.scan_button.pack(side="right")
         self.export_button = button(self.header, "导出 CSV", self.export, state="disabled", width=93)
         self.export_button.pack(side="right", padx=8)
+        self.similarity_button = button(self.header, "相似度检测…", self.open_similarity, state="disabled", width=112)
+        self.similarity_button.pack(side="right", padx=(0, 8))
         toggle = button(self.header, "面板 ▾", lambda: self.workspace.menu(toggle), kind="flat", width=67)
         toggle.pack(side="right")
 
@@ -216,6 +219,7 @@ class QualityPage(Page):
     def set_dataset(self, dataset):
         self.dataset = dataset
         self.scan_button.configure(state="normal")
+        self.similarity_button.configure(state="normal")
         names = ["所有问题", *sorted({ISSUE_NAMES.get(issue.code, issue.code) for issue in dataset.issues})]
         self.filter.configure(values=names)
         if self.filter_value.get() not in names:
@@ -257,6 +261,84 @@ class QualityPage(Page):
         issue = self.current()
         if issue and issue.sample_key:
             self.host.show_issue(issue)
+
+    def open_similarity(self):
+        if not self.dataset or self.host.busy:
+            return
+        window = dialog(self, "相似度检测", "610x330")
+        page = Page(window, "相似度检测", "选择算法和阈值，扫描当前数据集中的图片配对。")
+        page.pack(fill="both", expand=True)
+        form = card(page.body)
+        form.pack(fill="x", pady=(0, 12))
+        form.grid_columnconfigure(1, weight=1)
+        methods = {"精确重复（SHA-256）": ("exact", "文件内容完全相同才算匹配", "100"),
+                   "感知哈希（pHash）": ("phash", "阈值越小越严格；适合发现缩放或轻微变化", "6"),
+                   "结构相似度（SSIM）": ("ssim", "阈值越大越严格；比较图像的整体结构", "85"),
+                   "颜色直方图": ("histogram", "阈值越大越严格；比较色彩分布，不关注位置", "90")}
+        method_value = tk.StringVar(master=window, value="感知哈希（pHash）")
+        threshold_value = tk.StringVar(master=window, value="6")
+        label(form, "算法", kind="field").grid(row=0, column=0, sticky="w", padx=14, pady=12)
+        method = combo(form, tuple(methods), variable=method_value, width=285)
+        method.grid(row=0, column=1, sticky="ew", padx=14, pady=9)
+        label(form, "匹配阈值", kind="field").grid(row=1, column=0, sticky="w", padx=14, pady=9)
+        threshold = entry(form, textvariable=threshold_value, width=95)
+        threshold.grid(row=1, column=1, sticky="w", padx=14, pady=9)
+        hint = label(form, "", kind="caption", anchor="w", justify="left", wraplength=480)
+        hint.grid(row=2, column=0, columnspan=2, sticky="ew", padx=14, pady=(0, 12))
+
+        def update_method(*_):
+            algorithm, description, default = methods[method_value.get()]
+            threshold_value.set(default)
+            threshold.configure(state="disabled" if algorithm == "exact" else "normal")
+            suffix = "范围：0–63 的整数。" if algorithm == "phash" else (
+                "范围：0–100。" if algorithm != "exact" else "")
+            hint.configure(text=description + ("；" + suffix if suffix else "。"))
+
+        method_value.trace_add("write", update_method)
+        update_method()
+
+        def run():
+            algorithm = methods[method_value.get()][0]
+            try:
+                value = int(threshold_value.get()) if algorithm == "phash" else float(threshold_value.get())
+                find_similar_images((), method=algorithm, threshold=value)
+            except ValueError as error:
+                self.host.notice(f"阈值无效：{error}")
+                return
+            samples = self.dataset.samples
+            window.destroy()
+            self.host.start_job("相似度检测", lambda progress, stop:
+                                (algorithm, *find_similar_images(samples, method=algorithm, threshold=value,
+                                                                 progress=progress, cancelled=stop)),
+                                self._show_similarity)
+
+        button(page.header, "开始检测", run, kind="primary", width=100).pack(side="right")
+        window.grab_set()
+
+    def _show_similarity(self, result):
+        algorithm, pairs, skipped, truncated = result
+        window = dialog(self, "相似图片结果", "880x510")
+        page = Page(window, "相似图片结果")
+        page.pack(fill="both", expand=True)
+        summary = f"发现 {len(pairs):,} 对相似图片 · 跳过 {len(skipped):,} 张无法读取的图片"
+        if truncated:
+            summary += " · 已达到 1,000 对显示上限"
+        label(page.body, summary, kind="field").pack(anchor="w", pady=(0, 7))
+        metric = "哈希距离（越小越相似）" if algorithm == "phash" else "相似度（%）"
+        table = Table(page.body, ("图片 A", "图片 B", metric), (340, 340, 135), empty="当前阈值下未发现相似图片")
+        table.pack(fill="both", expand=True)
+        table.set_rows(((left.key, right.key, f"{score:.2f}" if algorithm != "phash" else int(score))
+                        for left, right, score in pairs), range(len(pairs)))
+
+        def inspect(side):
+            selected = table.selected_keys()
+            if selected and self.host.annotation.focus_sample(pairs[int(selected[0])][side].key):
+                window.destroy()
+                self.host.show_page("annotation")
+
+        button(page.header, "查看图片 B", lambda: inspect(1), width=100).pack(side="right")
+        button(page.header, "查看图片 A", lambda: inspect(0), width=100).pack(side="right", padx=(0, 6))
+        window.grab_set()
 
     def export(self):
         issues = self.visible
