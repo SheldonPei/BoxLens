@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import csv
 from collections.abc import Callable
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import asdict, dataclass, fields
 import json
 import math
@@ -12,6 +13,7 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 import signal
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory, mkdtemp
@@ -57,6 +59,7 @@ class TrainingOptions:
     mosaic: float = 1.
     mixup: float = 0.
     plots: bool = True
+    resume_run: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -66,6 +69,82 @@ class TrainingResult:
     best: Path | None
     last: Path | None
     metrics: Path | None
+
+
+@dataclass(frozen=True)
+class TrainingRun:
+    directory: Path
+    data: Path
+    completed: int
+    epochs: int
+    device: str
+    best: Path | None
+    last: Path | None
+    metrics: Path | None
+
+
+def _read_training_run(directory: Path) -> TrainingRun:
+    data = directory / "dataset.yaml"
+    if not data.is_file() or not (directory / "training.log").is_file():
+        raise ValueError("请选择 BoxLens 训练输出目录。")
+    try:
+        args = yaml.safe_load((directory / "args.yaml").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, yaml.YAMLError):
+        args = None
+    args = args if isinstance(args, dict) else {}
+    epochs = args.get("epochs")
+    epochs = epochs if type(epochs) is int and epochs > 0 else 0
+    paths = (directory / "weights" / "best.pt", directory / "weights" / "last.pt", directory / "results.csv")
+    best, last, metrics = (path if path.is_file() else None for path in paths)
+    completed = 0
+    if metrics:
+        try:
+            with metrics.open(encoding="utf-8-sig", newline="") as stream:
+                completed = max((int(row["epoch"]) for row in csv.DictReader(stream, skipinitialspace=True)
+                                 if (row.get("epoch") or "").strip().isdigit()), default=0)
+        except (OSError, UnicodeError, csv.Error):
+            pass
+    return TrainingRun(directory, data, completed, epochs, str(args.get("device") or ""), best, last, metrics)
+
+
+def list_training_runs(output: Path) -> tuple[TrainingRun, ...]:
+    output = _input_path(output, "output")
+    runs = []
+    for directory in output.glob("train-*"):
+        try:
+            if directory.is_dir() and not directory.is_symlink():
+                runs.append(((directory / "training.log").stat().st_mtime, _read_training_run(directory)))
+        except (OSError, ValueError):
+            continue
+    return tuple(run for _, run in sorted(runs, key=lambda entry: (entry[0], entry[1].directory.name), reverse=True))
+
+
+def resume_options(run: TrainingRun) -> TrainingOptions:
+    if run.last is None or not run.epochs:
+        raise ValueError("该训练缺少 last.pt 或原始训练轮次。")
+    device = "cpu" if run.device == "cpu" else "gpu" if run.device else "auto"
+    return TrainingOptions(run.data, run.last, run.directory.parent, epochs=run.epochs, device=device,
+                           resume_run=run.directory)
+
+
+@contextmanager
+def _lock_run(run):
+    # The OS releases the lock if BoxLens or Windows exits during training.
+    with (run / ".boxlens-training.lock").open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as error:
+                raise ValueError("这次训练正在另一个 BoxLens 实例中运行。") from error
+        else:
+            import fcntl
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise ValueError("这次训练正在另一个 BoxLens 实例中运行。") from error
+        yield
 
 
 class TrainingCancelled(Cancelled):
@@ -297,11 +376,19 @@ def train_detector(
 
     check_cancel()
     data, weights, output = _check_settings(options)
-    with TemporaryDirectory(prefix="boxlens-training-") as temporary:
+    resume_run = _input_path(options.resume_run, "resume") if options.resume_run else None
+    if resume_run:
+        previous = _read_training_run(resume_run)
+        if (resume_run.parent != output or previous.last != weights or previous.data != data
+                or previous.epochs != options.epochs):
+            raise ValueError("续训需要原始运行目录、数据配置、轮次和 last.pt。")
+    run = resume_run or Path(mkdtemp(prefix="train-", dir=output))
+    with TemporaryDirectory(prefix="boxlens-training-") as temporary, _lock_run(run):
         scratch = Path(temporary)
-        run = Path(mkdtemp(prefix="train-", dir=output))
         try:
-            normalized = _prepare_data(data, run, check_cancel)
+            normalized_directory = run / "resume-data" if resume_run else run
+            normalized_directory.mkdir(exist_ok=True)
+            normalized = _prepare_data(data, normalized_directory, check_cancel)
         except Cancelled as error:
             raise TrainingCancelled(run) from error
         except (OSError, ValueError):
@@ -319,7 +406,8 @@ def train_detector(
             environment.pop(name, None)
         request = scratch / "request.json"
         parameters = asdict(options)
-        parameters.update(data=str(normalized), weights=str(weights), output=str(run))
+        parameters.update(data=str(normalized), weights=str(weights), output=str(run),
+                          resume_run=str(resume_run) if resume_run else None)
         request.write_text(json.dumps(parameters, ensure_ascii=False), encoding="utf-8")
         events = scratch / "events.jsonl"
         stop = scratch / "cancel"
@@ -333,10 +421,11 @@ def train_detector(
                 _worker_command(request), env=environment, stdin=subprocess.DEVNULL,
                 stdout=log, stderr=subprocess.STDOUT, **startup,
             )
-            epoch, error_message, partial, cancel_at = 0, None, b"", None
+            epoch = previous.completed if resume_run else 0
+            error_message, partial, cancel_at = None, b"", None
             try:
                 if progress:
-                    progress(0, options.epochs, "正在加载训练组件和本地权重")
+                    progress(epoch, options.epochs, "正在加载训练组件和本地权重")
                 while True:
                     chunk = stream.read()
                     for line in (partial + chunk).split(b"\n")[:-1]:
@@ -420,6 +509,12 @@ def _train_in_worker(request: Path) -> None:
     model = YOLO(str(weights))
     if model.task != "detect":
         raise ValueError(f"权重任务为 {model.task}，需要 detect 目标检测权重。")
+    if options.resume_run:
+        checkpoint = model.ckpt or {}
+        if checkpoint.get("epoch", -1) < 0 or checkpoint.get("optimizer") is None:
+            raise ValueError("该 last.pt 缺少续训所需的状态。可使用已有权重开启新训练。")
+        if checkpoint["epoch"] + 1 >= options.epochs:
+            raise ValueError("该训练已达到原定轮次。")
     active_epoch = -1
 
     def training_epoch(trainer):
@@ -445,7 +540,21 @@ def _train_in_worker(request: Path) -> None:
     model.add_callback("on_train_epoch_start", training_epoch)
     model.add_callback("on_fit_epoch_end", completed_epoch)
     advanced = {item.name: getattr(options, item.name) for item in fields(options)
-                if item.name not in ("data", "weights", "output", "device")}
+                if item.name not in ("data", "weights", "output", "device", "resume_run")}
+    if options.resume_run:
+        detector_trainer = model.task_map["detect"]["trainer"]
+
+        class ResumeTrainer(detector_trainer):
+            def check_resume(self, overrides):
+                super().check_resume(overrides)
+                self.args.data = options.data
+                self.args.save_dir = str(run)
+                self.args.project = str(run.parent)
+                self.args.name = run.name
+                self.args.device = device
+
+        model.train(trainer=ResumeTrainer, data=options.data, resume=True, device=device)
+        return
     # Older Ultralytics versions download reference weights to test AMP on CUDA.
     model.train(
         data=options.data, device=device, project=str(run.parent), name=run.name, exist_ok=True,
@@ -454,12 +563,82 @@ def _train_in_worker(request: Path) -> None:
     )
 
 
+def export_onnx(weights: Path, destination: Path, *, image_size=640, progress=None, cancelled=None) -> Path:
+    weights = _input_path(weights, "weights")
+    destination = _input_path(destination, "output")
+    if weights.suffix.casefold() != ".pt" or not weights.is_file():
+        raise ValueError("请选择现有的本地 .pt 权重。")
+    if destination.suffix.casefold() != ".onnx" or not destination.parent.is_dir():
+        raise ValueError("请选择有效的 .onnx 输出路径。")
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(f"输出文件已存在：{destination}")
+    if type(image_size) is not int or not 32 <= image_size <= 4096 or image_size % 32:
+        raise ValueError("ONNX 输入尺寸必须为 32 至 4096 之间的 32 的倍数。")
+    if cancelled and cancelled():
+        raise Cancelled("ONNX 导出已取消。")
+    with TemporaryDirectory(prefix=".boxlens-onnx-", dir=destination.parent) as temporary:
+        stage = Path(temporary)
+        request = stage / "export.json"
+        request.write_text(json.dumps({"export_weights": str(weights), "image_size": image_size}), encoding="utf-8")
+        environment = {**os.environ, "YOLO_OFFLINE": "true", "YOLO_AUTOINSTALL": "false",
+                       "YOLO_CONFIG_DIR": str(stage / "settings")}
+        startup = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True})
+        if progress:
+            progress(0, 0, f"正在导出 {weights.name}")
+        with (stage / "export.log").open("wb") as log:
+            process = subprocess.Popen(_worker_command(request), env=environment, stdin=subprocess.DEVNULL,
+                                       stdout=log, stderr=subprocess.STDOUT, **startup)
+            try:
+                while process.poll() is None:
+                    if cancelled and cancelled():
+                        raise Cancelled("ONNX 导出已取消。")
+                    time.sleep(.12)
+            finally:
+                _stop_worker(process)
+        exported = stage / "model.onnx"
+        if process.returncode or not exported.is_file():
+            failure = stage / "error.txt"
+            message = failure.read_text(encoding="utf-8") if failure.is_file() else f"进程退出代码 {process.returncode}"
+            raise RuntimeError(f"ONNX 导出失败：{message}")
+        if cancelled and cancelled():
+            raise Cancelled("ONNX 导出已取消。")
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError(f"输出文件已存在：{destination}")
+        exported.rename(destination)
+    return destination
+
+
+def _export_in_worker(stage, weights, image_size):
+    import onnx
+    from ultralytics import YOLO
+
+    staged_weights = stage / "model.pt"
+    shutil.copyfile(weights, staged_weights)
+    model = YOLO(str(staged_weights))
+    if model.task != "detect":
+        raise ValueError("ONNX 导出需要目标检测权重。")
+    output = Path(model.export(format="onnx", imgsz=image_size, simplify=False, device="cpu"))
+    graph = onnx.load(output)
+    # Write a checked single-file model even if the exporter used temporary external tensors.
+    onnx.external_data_helper.convert_model_from_external_data(graph)
+    onnx.checker.check_model(graph)
+    onnx.save(graph, stage / "model.onnx")
+
+
 def worker_main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="BoxLens training worker")
     parser.add_argument("request", type=Path)
     request = parser.parse_args(argv).request
     try:
-        run = Path(json.loads(request.read_text(encoding="utf-8"))["output"])
+        parameters = json.loads(request.read_text(encoding="utf-8"))
+        if "export_weights" in parameters:
+            try:
+                _export_in_worker(request.parent, parameters["export_weights"], parameters["image_size"])
+            except Exception as error:
+                request.with_name("error.txt").write_text(str(error), encoding="utf-8")
+                return 1
+            return 0
+        run = Path(parameters["output"])
         with (run / "training.log").open("a", encoding="utf-8", errors="backslashreplace", buffering=1) as log:
             with redirect_stdout(log), redirect_stderr(log):
                 try:

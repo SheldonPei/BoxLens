@@ -18,6 +18,53 @@ def dataset_at(root: Path, count: int):
     return scan_dataset(root)
 
 
+def test_stratified_split_preserves_quotas_and_covers_rare_class(tmp_path):
+    from boxlens.split import plan_split
+
+    root = tmp_path / "dataset"
+    dataset_at(root, 15)
+    (root / "classes.txt").write_text("common\nrare\n", encoding="utf-8")
+    for index in (0, 1, 2):
+        with (root / "labels" / f"{index}.txt").open("a", encoding="utf-8") as stream:
+            stream.write("1 .3 .3 .2 .2\n")
+    dataset = scan_dataset(root)
+    split = plan_split(dataset, (60, 20, 20), stratify=True)
+    assert [sum(entry.split == name for entry in split.entries) for name in ("train", "val", "test")] == [9, 3, 3]
+    assert {entry.split for entry in split.entries if any(box.class_id == 1 for box in entry.sample.boxes)} == {
+        "train", "val", "test"
+    }
+
+
+def test_dataset_creation_keeps_same_stem_images_separately_labelable(tmp_path):
+    from boxlens.split import create_dataset
+
+    inputs = [tmp_path / "part.png", tmp_path / "part.jpg"]
+    for image in inputs:
+        Image.new("RGB", (40, 32), "navy").save(image)
+    root = create_dataset(inputs, ("零件",), tmp_path / "dataset")
+    result = scan_dataset(root)
+    assert result.classes == ("零件",)
+    assert len({sample.label_path for sample in result.samples}) == 2
+    assert all(sample.label_state == "missing" for sample in result.samples)
+
+
+def test_near_duplicates_detect_resized_cross_split_images(tmp_path):
+    from PIL import ImageDraw
+    from boxlens.split import Assignment, find_split_duplicates
+
+    root = tmp_path / "dataset"
+    dataset_at(root, 3)
+    with Image.new("RGB", (120, 80), "#cbe9db") as image:
+        ImageDraw.Draw(image).ellipse((20, 15, 45, 67), fill="navy")
+        image.save(root / "images" / "0.png")
+        image.resize((240, 160)).save(root / "images" / "1.png")
+    source = scan_dataset(root)
+    entries = tuple(Assignment(sample, split) for sample, split in zip(source.samples, ("train", "val", "test")))
+    pairs, skipped, truncated = find_split_duplicates(entries)
+    assert [(left.sample.key, right.sample.key) for left, right, _ in pairs] == [("0.png", "1.png")]
+    assert not skipped and not truncated
+
+
 def test_seeded_split_uses_exact_quotas_and_exports_reloadable_manifest(tmp_path):
     from boxlens.split import export_dataset, plan_split
 
@@ -96,3 +143,33 @@ def test_read_only_annotation_can_be_copied_in_a_new_split(tmp_path):
         assert original.read_bytes() == copy.read_bytes()
     finally:
         original.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+def test_similarity_methods_find_duplicates_with_algorithm_specific_metrics(tmp_path):
+    from boxlens.split import find_similar_images
+
+    root = tmp_path / "dataset"
+    dataset_at(root, 3)
+    source = scan_dataset(root)
+    pairs, skipped, truncated = find_similar_images((source.samples[0], source.samples[0]), method="exact")
+    assert len(pairs) == 1 and pairs[0][2] == pytest.approx(100)
+    assert not skipped and not truncated
+    for method, threshold in (("phash", 0), ("ssim", 99), ("histogram", 99)):
+        pairs, skipped, truncated = find_similar_images((source.samples[0], source.samples[0]),
+                                                        method=method, threshold=threshold)
+        assert len(pairs) == 1
+        assert pairs[0][2] == pytest.approx(0 if method == "phash" else 100)
+        assert not skipped and not truncated
+
+
+def test_similarity_threshold_validation_and_cancellation(tmp_path):
+    from boxlens.data import Cancelled
+    from boxlens.split import find_similar_images
+
+    with pytest.raises(ValueError):
+        find_similar_images((), method="phash", threshold=65)
+    with pytest.raises(ValueError):
+        find_similar_images((), method="unknown")
+    source = dataset_at(tmp_path / "dataset", 1)
+    with pytest.raises(Cancelled):
+        find_similar_images(source.samples, cancelled=lambda: True)

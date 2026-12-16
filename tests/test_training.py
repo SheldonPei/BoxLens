@@ -125,3 +125,22 @@ def test_real_cpu_training_writes_checkpoint_and_results(tmp_path, monkeypatch):
     if (Path(os.environ.get("SystemRoot", "/")) / "Fonts/msyh.ttc").is_file():
         assert "missing from font" not in log
     assert any(done == 1 and total == 1 and "mAP50" in message for done, total, message in events)
+
+
+def test_training_history_reads_existing_local_runs(tmp_path):
+    from boxlens.training import list_training_runs, resume_options
+
+    run = tmp_path / "train-existing"
+    (run / "weights").mkdir(parents=True)
+    (run / "weights" / "last.pt").touch()
+    (run / "training.log").touch()
+    (run / "dataset.yaml").touch()
+    (run / "args.yaml").write_text("epochs: 12\ndevice: cpu\n", encoding="utf-8")
+    (run / "results.csv").write_text("epoch, loss\n1, 0.4\n2, 0.3\n", encoding="utf-8")
+
+    previous, = list_training_runs(tmp_path)
+    assert previous.completed == 2
+    options = resume_options(previous)
+    assert options.resume_run == run
+    assert options.weights == run / "weights/last.pt"
+    assert options.epochs == 12

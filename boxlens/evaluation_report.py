@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from PIL import Image, ImageDraw, ImageFont
 
 from .data import Cancelled
-from .evaluation import EvaluatedImage, EvaluationResult
+from .evaluation import AP_CONFIDENCE, EvaluatedImage, EvaluationResult
 from .inference import Prediction, read_sample_image
 
 
@@ -111,6 +111,42 @@ def _csv_text(value):
     return value
 
 
+def export_model_comparison(runs, destination: Path, *, progress=None, cancelled=None) -> Path:
+    """Publish both model reports together with a side-by-side summary."""
+    first, second = runs
+    destination = Path(destination).absolute()
+    resolved = destination.resolve()
+    for run in runs:
+        if any(resolved.is_relative_to(directory.resolve()) for directory in (run.root, *run.image_directories)):
+            raise ValueError("请将评估报告导出到数据集之外，避免报告图片被当成数据集样本。")
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(f"输出目录已存在：{destination}")
+    if not destination.parent.is_dir():
+        raise ValueError("请选择一个已存在的上级输出目录。")
+    with TemporaryDirectory(prefix=".boxlens-comparison-", dir=destination.parent) as temporary:
+        stage = Path(temporary) / "comparison"
+        stage.mkdir()
+        for name, run in zip(("model-a", "model-b"), (first, second), strict=True):
+            def report_progress(done, total, message):
+                if progress:
+                    progress(done, total, f"{name} · {message}")
+
+            export_evaluation(run, stage / name, progress=report_progress, cancelled=cancelled)
+        with (stage / "comparison.csv").open("w", encoding="utf-8-sig", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(("report", "model", "images", "tp", "fp", "fn", "precision", "recall", "map50", "map50_95"))
+            for name, run in zip(("model-a", "model-b"), (first, second), strict=True):
+                counts = run.counts
+                writer.writerow((name, _csv_text(str(run.options.model)), len(run.images), *counts, counts.precision,
+                                 counts.recall, run.map50, run.map50_95))
+        if cancelled and cancelled():
+            raise Cancelled("已取消导出模型对比。")
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError(f"输出目录已存在：{destination}")
+        stage.rename(destination)
+    return destination
+
+
 def export_evaluation(result: EvaluationResult, destination: Path, *, progress=None, cancelled=None) -> Path:
     """Publish a complete report directory after every comparison is written."""
     destination = Path(destination).absolute()
@@ -152,6 +188,14 @@ def export_evaluation(result: EvaluationResult, destination: Path, *, progress=N
                 writer.writerow((_csv_text(key), "skipped", "", "", "", "", _csv_text(reason)))
 
         counts, options = result.counts, result.options
+        with (stage / "class_metrics.csv").open("w", encoding="utf-8-sig", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(("class_id", "class", "tp", "fp", "fn", "precision", "recall", "ap50", "ap50_95"))
+            for index, metrics in enumerate(result.class_metrics):
+                check_cancelled()
+                row = metrics.counts
+                writer.writerow((index, _csv_text(result.classes[index]), *row, row.precision, row.recall,
+                                 metrics.ap50, metrics.ap50_95))
         summary = {
             "dataset": str(result.source), "model": str(options.model),
             "confidence": options.confidence, "match_iou": options.match_iou, "image_size": options.image_size,
@@ -159,6 +203,7 @@ def export_evaluation(result: EvaluationResult, destination: Path, *, progress=N
             "dataset_classes": result.classes, "model_classes": result.model_classes,
             "class_mapping": dict(result.class_mapping), "evaluated_images": total, "skipped_images": len(result.skipped),
             "tp": counts.tp, "fp": counts.fp, "fn": counts.fn, "precision": counts.precision, "recall": counts.recall,
+            "map50": result.map50, "map50_95": result.map50_95, "ap_min_confidence": AP_CONFIDENCE,
         }
         (stage / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         check_cancelled()

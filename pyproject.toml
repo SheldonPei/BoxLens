@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "boxlens"
-version = "0.3.0"
+version = "0.4.0"
 description = "A Windows toolkit for local YOLO detection datasets"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -12,6 +12,7 @@ license = "Apache-2.0"
 dependencies = [
     "customtkinter>=6,<7",
     "Pillow>=10.4,<13",
+    "imageio-ffmpeg>=0.6,<1",
     "PyYAML>=6.0.2,<7",
     "packaging>=23",
     "pywinstyles==1.8; sys_platform == 'win32'",

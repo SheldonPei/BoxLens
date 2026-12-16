@@ -10,11 +10,11 @@ import customtkinter as ctk
 
 from ..data import Cancelled
 from ..operations import plan_batch
-from ..split import SPLITS, load_groups, plan_split
+from ..split import Assignment, SPLITS, SplitPlan, find_similar_images, find_split_duplicates, load_groups, plan_split
 from .annotation import DockWorkspace
 from .common import (
     COLORS, ISSUE_NAMES, SPLIT_NAMES, NumberEntry, Page, Table,
-    button, card, check, choose_files, combo, entry, font, frame, label,
+    button, card, check, choose_files, combo, dialog, entry, font, frame, label,
 )
 from .graphics import dataset_art, icon
 
@@ -164,6 +164,8 @@ class QualityPage(Page):
         self.scan_button.pack(side="right")
         self.export_button = button(self.header, "导出 CSV", self.export, state="disabled", width=93)
         self.export_button.pack(side="right", padx=8)
+        self.similarity_button = button(self.header, "相似度检测…", self.open_similarity, state="disabled", width=112)
+        self.similarity_button.pack(side="right", padx=(0, 8))
         toggle = button(self.header, "面板 ▾", lambda: self.workspace.menu(toggle), kind="flat", width=67)
         toggle.pack(side="right")
 
@@ -216,6 +218,7 @@ class QualityPage(Page):
     def set_dataset(self, dataset):
         self.dataset = dataset
         self.scan_button.configure(state="normal")
+        self.similarity_button.configure(state="normal")
         names = ["所有问题", *sorted({ISSUE_NAMES.get(issue.code, issue.code) for issue in dataset.issues})]
         self.filter.configure(values=names)
         if self.filter_value.get() not in names:
@@ -257,6 +260,82 @@ class QualityPage(Page):
         issue = self.current()
         if issue and issue.sample_key:
             self.host.show_issue(issue)
+
+    def open_similarity(self):
+        if not self.dataset or self.host.busy:
+            return
+        window = dialog(self, "相似度检测", "610x330")
+        page = Page(window, "相似度检测", "选择算法和阈值，扫描当前数据集中的图片配对。")
+        page.pack(fill="both", expand=True)
+        form = card(page.body)
+        form.pack(fill="x", pady=(0, 12))
+        form.grid_columnconfigure(1, weight=1)
+        methods = {"精确重复（SHA-256）": ("exact", "文件内容完全相同才算匹配", "100"),
+                   "感知哈希（pHash）": ("phash", "越小越相似；可发现缩放或轻微变换", "6"),
+                   "结构相似度（SSIM）": ("ssim", "越大越相似；适合比较整体结构", "85"),
+                   "颜色直方图": ("histogram", "越大越相似；关注色彩分布，不关注位置", "90")}
+        method_value = tk.StringVar(master=window, value="感知哈希（pHash）")
+        threshold_value = tk.StringVar(master=window, value="6")
+        label(form, "算法", kind="field").grid(row=0, column=0, sticky="w", padx=14, pady=12)
+        method = combo(form, tuple(methods), variable=method_value, width=285)
+        method.grid(row=0, column=1, sticky="ew", padx=14, pady=9)
+        label(form, "匹配阈值", kind="field").grid(row=1, column=0, sticky="w", padx=14, pady=9)
+        threshold = entry(form, textvariable=threshold_value, width=95)
+        threshold.grid(row=1, column=1, sticky="w", padx=14, pady=9)
+        hint = label(form, "", kind="caption", anchor="w", justify="left", wraplength=480)
+        hint.grid(row=2, column=0, columnspan=2, sticky="ew", padx=14, pady=(0, 12))
+
+        def update_method(*_):
+            algorithm, description, default = methods[method_value.get()]
+            threshold_value.set(default)
+            threshold.configure(state="disabled" if algorithm == "exact" else "normal")
+            hint.configure(text=description + ("；范围：0–64。" if algorithm == "phash" else
+                                                "；范围：0–100。" if algorithm != "exact" else "。"))
+
+        method_value.trace_add("write", update_method)
+        update_method()
+
+        def run():
+            algorithm = methods[method_value.get()][0]
+            try:
+                value = int(threshold_value.get()) if algorithm == "phash" else float(threshold_value.get())
+                find_similar_images((), method=algorithm, threshold=value)
+            except ValueError as error:
+                self.host.notice(f"阈值无效：{error}")
+                return
+            samples = self.dataset.samples
+            window.destroy()
+            self.host.start_job("相似度检测", lambda progress, stop:
+                                (algorithm, *find_similar_images(samples, method=algorithm, threshold=value,
+                                                                 progress=progress, cancelled=stop)), self._show_similarity)
+
+        button(page.header, "开始检测", run, kind="primary", width=100).pack(side="right")
+        window.grab_set()
+
+    def _show_similarity(self, result):
+        algorithm, pairs, skipped, truncated = result
+        window = dialog(self, "相似图片结果", "880x510")
+        page = Page(window, "相似图片结果")
+        page.pack(fill="both", expand=True)
+        summary = f"发现 {len(pairs):,} 对相似图片 · 跳过 {len(skipped):,} 张无法读取的图片"
+        if truncated:
+            summary += " · 已达到 1,000 对显示上限"
+        label(page.body, summary, kind="field").pack(anchor="w", pady=(0, 7))
+        metric = "哈希距离（越小越相似）" if algorithm == "phash" else "相似度（%）"
+        table = Table(page.body, ("图片 A", "图片 B", metric), (340, 340, 135), empty="当前阈值下未发现相似图片")
+        table.pack(fill="both", expand=True)
+        table.set_rows(((left.key, right.key, f"{score:.2f}" if metric.endswith("（%）") else int(score))
+                        for left, right, score in pairs), range(len(pairs)))
+
+        def inspect(side):
+            selected = table.selected_keys()
+            if selected and self.host.annotation.focus_sample(pairs[int(selected[0])][side].key):
+                window.destroy()
+                self.host.show_page("annotation")
+
+        button(page.header, "查看图片 B", lambda: inspect(1), width=100).pack(side="right")
+        button(page.header, "查看图片 A", lambda: inspect(0), width=100).pack(side="right", padx=(0, 6))
+        window.grab_set()
 
     def export(self):
         issues = self.visible
@@ -431,6 +510,7 @@ class SplitPage(Page):
     def __init__(self, parent, host):
         super().__init__(parent, "数据集划分", "按比例分配训练集、验证集和测试集。")
         self.host, self.dataset, self.plan = host, None, None
+        self.manual_changes = set()
         self.workspace = DockWorkspace(self.body, host, "split_layout")
         self.workspace.pack(fill="both", expand=True)
         self.run = button(self.header, "生成预览", self.preview, kind="primary", width=98, state="disabled")
@@ -469,18 +549,36 @@ class SplitPage(Page):
         self.include = tk.BooleanVar(master=self, value=True)
         check(self.options, "纳入尚未复核的无框图片", variable=self.include, command=self.invalidate).grid(
             row=7, column=0, columnspan=2, sticky="w", padx=7, pady=(0, 9))
+        self.stratify = tk.BooleanVar(master=self, value=False)
+        check(self.options, "按类别分层", variable=self.stratify, command=self.invalidate).grid(
+            row=8, column=0, columnspan=2, sticky="w", padx=7, pady=(0, 9))
 
         results = card(self.workspace.center)
         results.pack(fill="both", expand=True)
-        label(results, "划分结果", kind="section").pack(anchor="w", padx=15, pady=(12, 4))
+        header = frame(results)
+        header.pack(fill="x", padx=15, pady=(12, 4))
+        label(header, "划分结果", kind="section").pack(side="left")
+        self.duplicates = button(header, "检查跨集近重复…", self.check_duplicates, width=138, state="disabled")
+        self.duplicates.pack(side="right")
         self.caption = label(results, "打开数据集后可生成预览。", kind="caption", anchor="w", width=1)
         self.caption.pack(fill="x", padx=15, pady=(0, 8))
         self.summary = Table(results, ("集合", "图片数", "占比", "框数", "覆盖类别", "负样本"),
                              (75, 62, 57, 52, 77, 64), height=3, empty="暂无划分结果")
         self.summary.pack(fill="x", padx=12)
         label(results, "图片分配", kind="section").pack(anchor="w", padx=15, pady=(12, 5))
-        self.files = Table(results, ("图片", "集合", "组标识 / 排除原因"), (170, 79, 161), empty="暂无图片分配")
+        assignment_bar = frame(results)
+        assignment_bar.pack(fill="x", padx=12, pady=(0, 7))
+        label(assignment_bar, "多选图片后可统一调整；有组标识时会整组移动。双击图片可查看标注。",
+              kind="caption", anchor="w").pack(side="left", fill="x", expand=True, padx=(3, 8))
+        self.split_target = combo(assignment_bar, tuple(SPLIT_NAMES[key] for key in SPLITS), width=100)
+        self.split_target.set(SPLIT_NAMES["val"])
+        self.split_target.pack(side="right", padx=(0, 6))
+        self.move_button = button(assignment_bar, "调整选中项", self.move_selected, state="disabled", width=100)
+        self.move_button.pack(side="right")
+        self.files = Table(results, ("图片", "集合", "组标识 / 排除原因"), (170, 79, 161), multiple=True,
+                           empty="暂无图片分配")
         self.files.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        self.files.tree.bind("<Double-1>", self.open_selected)
 
     def reset_layout(self):
         self.workspace.reset()
@@ -497,9 +595,12 @@ class SplitPage(Page):
 
     def invalidate(self, *_):
         self.plan = None
+        self.manual_changes.clear()
         self.summary.set_rows(())
         self.files.set_rows(())
         self.export.configure(state="disabled")
+        self.duplicates.configure(state="disabled")
+        self.move_button.configure(state="disabled")
         self.caption.configure(text="比例合计为 100。测试集可填 0。" if self.dataset else "打开数据集后即可预览。")
 
     def choose_groups(self):
@@ -523,13 +624,19 @@ class SplitPage(Page):
             self.host.report_error(str(error))
             return
         dataset, include, source = self.dataset, self.include.get(), self.groups.get()
+        stratify = self.stratify.get()
 
         def work(progress, cancelled):
             if cancelled():
                 raise Cancelled("划分已取消。")
-            return plan_split(dataset, ratios, seed, load_groups(Path(source)) if source else None, include)
+            return plan_split(dataset, ratios, seed, load_groups(Path(source)) if source else None, include,
+                              stratify=stratify, cancelled=cancelled)
 
-        self.host.start_job("生成划分预览", work, self.show_plan)
+        self.host.start_job("生成划分预览", work, self.show_generated_plan)
+
+    def show_generated_plan(self, plan):
+        self.manual_changes.clear()
+        self.show_plan(plan)
 
     def show_plan(self, plan):
         self.plan = plan
@@ -543,10 +650,73 @@ class SplitPage(Page):
             results.append((SPLIT_NAMES[group], len(samples), f"{len(samples) / len(plan.entries):.1%}", total,
                             f"{len(classes)} / {len(self.dataset.classes)}", sum(sample.negative for sample in samples)))
         self.summary.set_rows(results)
-        self.files.set_rows([
-            *((item.sample.key, SPLIT_NAMES[item.split], item.group) for item in plan.entries),
-            *((key, "排除", reason) for key, reason in plan.excluded),
-        ])
+        self.files.set_rows(
+            [*((item.sample.key, SPLIT_NAMES[item.split], item.group) for item in plan.entries),
+             *((key, "排除", reason) for key, reason in plan.excluded)],
+            [*(item.sample.key for item in plan.entries),
+             *(("excluded", key) for key, _reason in plan.excluded)],
+        )
         missing = f" · {plan.missing_groups:,} 张未匹配组" if plan.missing_groups else ""
-        self.caption.configure(text=f"纳入 {len(plan.entries):,} 张 · 排除 {len(plan.excluded):,} 张{missing}")
+        adjusted = f" · 手动调整 {len(self.manual_changes):,} 张" if self.manual_changes else ""
+        self.caption.configure(text=f"纳入 {len(plan.entries):,} 张 · 排除 {len(plan.excluded):,} 张{missing}{adjusted}")
         self.export.configure(state="normal")
+        self.duplicates.configure(state="normal")
+        self.move_button.configure(state="normal")
+
+    def move_selected(self):
+        if self.plan is None or self.host.busy:
+            return
+        selected = {key for key in self.files.selected_keys() if isinstance(key, str)}
+        if not selected:
+            return
+        target = next(split for split in SPLITS if SPLIT_NAMES[split] == self.split_target.get())
+        selected_groups = {item.group for item in self.plan.entries
+                           if item.sample.key in selected and item.group}
+        move_keys = selected | {item.sample.key for item in self.plan.entries
+                                if item.group and item.group in selected_groups}
+        changed = {item.sample.key for item in self.plan.entries
+                   if item.sample.key in move_keys and item.split != target}
+        if not changed:
+            return
+        entries = tuple(Assignment(item.sample, target if item.sample.key in move_keys else item.split, item.group)
+                        for item in self.plan.entries)
+        self.manual_changes.update(changed)
+        self.show_plan(SplitPlan(entries, self.plan.excluded, self.plan.missing_groups))
+
+    def open_selected(self, _event=None):
+        if self.host.busy:
+            return
+        selected = next((key for key in self.files.selected_keys() if isinstance(key, str)), None)
+        if selected and self.host.annotation.focus_sample(selected):
+            self.host.show_page("annotation")
+
+    def check_duplicates(self):
+        if self.plan is None or self.host.busy:
+            return
+        entries = self.plan.entries
+        self.host.start_job("检查跨集近重复", lambda progress, stop:
+                            find_split_duplicates(entries, progress=progress, cancelled=stop), self._show_duplicates)
+
+    def _show_duplicates(self, result):
+        pairs, skipped, truncated = result
+        window = dialog(self, "跨集近重复", "850x490")
+        page = Page(window, "跨集近重复")
+        page.pack(fill="both", expand=True)
+        summary = f"发现 {len(pairs):,} 对相似图片 · 跳过 {len(skipped):,} 张"
+        if truncated:
+            summary += f" · 已达到 {len(pairs):,} 对显示上限"
+        label(page.body, summary, kind="field").pack(anchor="w", pady=(0, 7))
+        table = Table(page.body, ("图片 A", "集合 A", "图片 B", "集合 B", "哈希距离"),
+                      (216, 86, 216, 86, 75), empty="当前划分未发现跨集近重复")
+        table.pack(fill="both", expand=True)
+        table.set_rows(((a.sample.key, SPLIT_NAMES[a.split], b.sample.key, SPLIT_NAMES[b.split], distance)
+                        for a, b, distance in pairs), range(len(pairs)))
+
+        def inspect(index):
+            selected = table.selected_keys()
+            if selected and self.host.annotation.focus_sample(pairs[int(selected[0])][index].sample.key):
+                window.destroy()
+                self.host.show_page("annotation")
+
+        button(page.header, "查看图片 B", lambda: inspect(1), width=100).pack(side="right")
+        button(page.header, "查看图片 A", lambda: inspect(0), width=100).pack(side="right", padx=(0, 6))

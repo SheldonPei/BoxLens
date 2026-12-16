@@ -187,10 +187,11 @@ def test_test_set_page_previews_and_exports_a_completed_run(window, tmp_path, mo
     weights = tmp_path / "model.onnx"
     weights.touch()
 
-    def predict(_path, samples, **_options):
+    def predict(path, samples, **_options):
         sample, = samples
         assert sample.key == "test/scene.png"
-        guess = Prediction(0, .9, .75, .5, .25, .4)
+        guess = (Prediction(0, .9, .75, .5, .25, .4) if path == weights
+                 else Prediction(0, .9, .2, .5, .22, .38))
         return PredictionSet(("工件",), (ImagePrediction(sample, (guess,)),))
 
     monkeypatch.setattr("boxlens.evaluation.predict_dataset", predict)
@@ -213,6 +214,29 @@ def test_test_set_page_previews_and_exports_a_completed_run(window, tmp_path, mo
         row, = csv.DictReader(stream)
     assert (row["image"], row["fp"], row["fn"]) == ("test/scene.png", "1", "1")
     assert (page.report_path / row["comparison"]).is_file()
+
+    page.filter.set("有漏检")
+    page._show_rows()
+    origin = window.project
+    page.edit_button.invoke()
+    _until(window, lambda: not window.busy)
+    assert window.active_page == "annotation"
+    assert window.annotation.current_sample.key == "test/scene.png"
+    window.annotation.return_button.invoke()
+    _until(window, lambda: not window.busy)
+    assert window.active_page == "evaluation"
+    assert window.project == origin
+    assert len(window.dataset.samples) == 3
+    assert page.filter.get() == "有漏检"
+    assert page.table.selected_keys() == ["test/scene.png"]
+
+    page.set_comparison_model(tmp_path / "compare.onnx")
+    page.run_button.invoke()
+    _until(window, lambda: not window.busy)
+    assert page.metrics_button.cget("text") == "模型对比…"
+    assert page.result.map50 == 0
+    page._select_run("模型 B")
+    assert page.result.map50 == 1
 
     page.set_model(tmp_path / "second-model.onnx")
     assert page.result is None

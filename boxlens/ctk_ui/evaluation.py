@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, replace
+from functools import partial
 from itertools import count
 from pathlib import Path
 import tkinter as tk
@@ -10,9 +12,9 @@ from tkinter import filedialog
 import customtkinter as ctk
 from PIL import Image, ImageTk
 
-from ..data import scan_dataset
-from ..evaluation import EvaluationOptions, evaluate_dataset
-from ..evaluation_report import comparison_image, export_evaluation
+from ..data import Sample, file_digest, scan_dataset
+from ..evaluation import EvaluationOptions, EvaluationResult, evaluate_dataset, verify_comparable
+from ..evaluation_report import comparison_image, export_evaluation, export_model_comparison
 from ..inference import read_sample_image
 from ..state import Project, load_negatives
 from .common import (
@@ -22,6 +24,12 @@ from .common import (
 
 _MATCHING = {"按名称": "name", "按编号": "id"}
 _FILTERS = ("全部图片", "有误检", "有漏检", "已跳过")
+
+
+@dataclass(frozen=True)
+class EvaluationSession:
+    runs: tuple[EvaluationResult, ...]
+    samples: tuple[Sample, ...]
 
 
 class _ComparisonPreview(tk.Canvas):
@@ -78,13 +86,17 @@ class EvaluationPage(Page):
         super().__init__(parent, "测试集评估")
         self.host = host
         self.dataset = self.result = self.report_path = None
+        self._runs = ()
+        self._result_project = None
         self._source = None
         self._current_project = None
         self._use_folder = False
         self._images = {}
         self._skipped = {}
+        self._review_samples = {}
         self.source_value = tk.StringVar(self, value="未选择测试数据")
         self.model_value = tk.StringVar(self)
+        self.comparison_model = tk.StringVar(self)
 
         self.run_button = button(self.header, "运行测试", self.run, kind="primary", width=99, state="disabled")
         self.run_button.pack(side="right")
@@ -92,6 +104,8 @@ class EvaluationPage(Page):
         self.export_button.pack(side="right", padx=(0, 8))
         self.settings_button = button(self.header, "隐藏配置", self._toggle_settings, kind="flat", width=78)
         self.settings_button.pack(side="right", padx=(0, 5))
+        self.metrics_button = button(self.header, "类别指标…", self._show_metrics, state="disabled", width=88)
+        self.metrics_button.pack(side="right", padx=(0, 5))
 
         self.body.grid_columnconfigure(0, weight=1)
         self.body.grid_rowconfigure(2, weight=1)
@@ -117,8 +131,16 @@ class EvaluationPage(Page):
         button(self.settings, "导入 PT / ONNX…", self._choose_model, width=124).grid(
             row=1, column=2, columnspan=2, padx=(8, 9), pady=(0, 7), sticky="ew")
 
+        label(self.settings, "对比模型（可选）", kind="field").grid(row=2, column=0, padx=(13, 9), pady=(0, 7), sticky="w")
+        entry(self.settings, textvariable=self.comparison_model, state="readonly", width=1).grid(
+            row=2, column=1, sticky="ew", pady=(0, 7))
+        button(self.settings, "选择对比模型…", lambda: self._choose_model(comparison=True), width=124).grid(
+            row=2, column=2, padx=(8, 5), pady=(0, 7), sticky="ew")
+        button(self.settings, "清除", lambda: self.set_comparison_model(None), width=80).grid(
+            row=2, column=3, padx=(0, 9), pady=(0, 7), sticky="ew")
+
         options = frame(self.settings)
-        options.grid(row=2, column=0, columnspan=4, sticky="ew", padx=(13, 10), pady=(1, 10))
+        options.grid(row=3, column=0, columnspan=4, sticky="ew", padx=(13, 10), pady=(1, 10))
         self.confidence = NumberEntry(options, .25, minimum=0, maximum=1, step=.05, decimals=2, width=53)
         self.match_iou = NumberEntry(options, .50, minimum=.01, maximum=1, step=.05, decimals=2, width=53)
         self.image_size = NumberEntry(options, 640, minimum=32, maximum=4096, step=32, width=59)
@@ -133,7 +155,8 @@ class EvaluationPage(Page):
     def _build_summary(self):
         self.summary = card(self.body)
         self.figures = []
-        captions = ("已评估", "正确检出 TP", "误检 FP", "漏检 FN", "查准率", "召回率", "跳过")
+        captions = ("已评估", "正确检出 TP", "误检 FP", "漏检 FN", "查准率", "召回率", "跳过",
+                    "mAP50", "mAP50–95")
         for column, caption in enumerate(captions):
             self.summary.grid_columnconfigure(column, weight=1, uniform="evaluation")
             field = frame(self.summary)
@@ -172,7 +195,11 @@ class EvaluationPage(Page):
         self.enlarge_button = button(preview_header, "放大预览", self._enlarge, kind="flat", width=73, height=29,
                                      state="disabled")
         self.enlarge_button.pack(side="right")
+        self.edit_button = button(preview_header, "去标注", self._edit_sample, kind="flat", width=62, height=29,
+                                  state="disabled")
+        self.edit_button.pack(side="right")
         self.open_button = button(preview_header, "打开报告目录", self._open_report, kind="flat", width=102, height=29)
+        self.run_choice = combo(preview_header, ("模型 A", "模型 B"), command=self._select_run, width=76)
         self.preview = _ComparisonPreview(stage)
         self.preview.pack(fill="both", expand=True, padx=4, pady=(0, 4))
 
@@ -198,11 +225,20 @@ class EvaluationPage(Page):
         if path:
             self.set_source(path, use_folder=True)
 
-    def _choose_model(self):
+    def _choose_model(self, *, comparison=False):
         path = filedialog.askopenfilename(parent=self, title="选择用于评估的本地检测模型",
                                           filetypes=[("检测模型", "*.pt *.onnx")])
         if path:
-            self.set_model(path)
+            if comparison:
+                self.set_comparison_model(path)
+            else:
+                self.set_model(path)
+
+    def set_comparison_model(self, path):
+        value = str(path) if path else ""
+        if value != self.comparison_model.get():
+            self._clear_result()
+            self.comparison_model.set(value)
 
     def set_dataset(self, dataset):
         previous = self._current_project
@@ -239,11 +275,17 @@ class EvaluationPage(Page):
         if self.result is None:
             return
         self.result = self.report_path = None
+        self._runs = ()
+        self._result_project = None
         self._images.clear()
         self._skipped.clear()
+        self._review_samples.clear()
         self.summary.grid_forget()
         self.open_button.pack_forget()
+        self.run_choice.pack_forget()
         self.export_button.configure(state="disabled")
+        self.metrics_button.configure(state="disabled", text="类别指标…")
+        self.edit_button.configure(state="disabled")
         self.enlarge_button.configure(state="disabled")
         self.filter.set(_FILTERS[0])
         self.filter.configure(state="disabled")
@@ -268,8 +310,14 @@ class EvaluationPage(Page):
         except ValueError as error:
             self.host.report_error(str(error))
             return
-        if options.model.suffix.casefold() == ".pt" and not self.host.confirm_checkpoint(options.model):
+        comparison = self.comparison_model.get()
+        models = (options.model, Path(comparison)) if comparison else (options.model,)
+        if len(models) == 2 and models[0].resolve() == models[1].resolve():
+            self.host.report_error("请选择两个不同的模型文件。")
             return
+        for model in models:
+            if model.suffix.casefold() == ".pt" and not self.host.confirm_checkpoint(model):
+                return
         project = Project(self._source) if self._source is not None else self._current_project
         if project is None:
             return
@@ -280,24 +328,41 @@ class EvaluationPage(Page):
             progress(0, 0, "读取测试集路径")
             dataset = scan_dataset(project.source, **project.scan_options(), negatives=load_negatives(project.state_dir(states)),
                                    only_split=None if standalone else "test", progress=progress, cancelled=cancelled)
-            return evaluate_dataset(dataset, options, standalone=standalone, progress=progress, cancelled=cancelled)
+            runs = tuple(evaluate_dataset(dataset, replace(options, model=model), standalone=standalone,
+                                          progress=progress, cancelled=cancelled) for model in models)
+            if len(runs) == 2:
+                verify_comparable(*runs)
+            return EvaluationSession(runs, dataset.samples)
 
-        self.host.start_job("运行测试集评估", work, self._show_result, notify=True)
+        def finish(session):
+            runs = session.runs
+            self._runs = runs
+            self._result_project = project
+            self._review_samples = {sample.key: sample for sample in session.samples}
+            self.report_path = None
+            self.open_button.pack_forget()
+            if len(runs) == 2:
+                self.run_choice.set("模型 A")
+                self.run_choice.pack(side="right", padx=(0, 6))
+            else:
+                self.run_choice.pack_forget()
+            self._show_result(runs[0])
+
+        self.host.start_job("运行测试集评估", work, finish, notify=True)
 
     def _show_result(self, result):
-        self.result, self.report_path = result, None
-        self.open_button.pack_forget()
+        self.result = result
         self._images = {item.sample.key: item for item in result.images}
         self._skipped = dict(result.skipped)
         counts = result.counts
-        precision = "—" if counts.precision is None else f"{counts.precision:.1%}"
-        recall = "—" if counts.recall is None else f"{counts.recall:.1%}"
-        stats = (f"{len(self._images):,}", f"{counts.tp:,}", f"{counts.fp:,}", f"{counts.fn:,}", precision, recall,
-                 f"{len(self._skipped):,}")
+        stats = (f"{len(self._images):,}", f"{counts.tp:,}", f"{counts.fp:,}", f"{counts.fn:,}",
+                 self._percent(counts.precision), self._percent(counts.recall), f"{len(self._skipped):,}",
+                 self._percent(result.map50), self._percent(result.map50_95))
         for widget, value in zip(self.figures, stats):
             widget.configure(text=value)
         self.summary.grid(row=1, column=0, sticky="ew", pady=(0, 11))
         self.export_button.configure(state="normal")
+        self.metrics_button.configure(state="normal", text="模型对比…" if len(self._runs) == 2 else "类别指标…")
         self.filter.configure(state="readonly")
         self.filter.set(_FILTERS[0])
         options = result.options
@@ -310,6 +375,49 @@ class EvaluationPage(Page):
         self._show_settings(False)
         self._show_rows()
         self.host.notice(f"测试完成 · 已评估 {len(self._images):,} 张 · 跳过 {len(self._skipped):,} 张")
+
+    @staticmethod
+    def _percent(value):
+        return "—" if value is None else f"{value:.1%}"
+
+    def _select_run(self, choice):
+        if len(self._runs) != 2:
+            return
+        current_filter, selected = self.filter.get(), self.table.selected_keys()
+        self._show_result(self._runs[choice == "模型 B"])
+        self.filter.set(current_filter)
+        self._show_rows()
+        if selected:
+            self.table.select(selected[0])
+
+    def _show_metrics(self):
+        if not self._runs:
+            return
+        comparing = len(self._runs) == 2
+        window = dialog(self, "模型对比" if comparing else "类别指标", "1030x500" if comparing else "780x500")
+        window.minsize(680, 350)
+        page = Page(window, "同一测试集模型对比" if comparing else "测试集类别指标")
+        page.pack(fill="both", expand=True)
+        format_percent = self._percent
+        prefixes = ("A", "B") if comparing else ("",)
+        for prefix, run in zip(prefixes, self._runs, strict=True):
+            identity = f"{prefix} · " if prefix else ""
+            label(page.body, f"{identity}{run.options.model.name} · mAP50 {format_percent(run.map50)} · "
+                  f"mAP50–95 {format_percent(run.map50_95)}", kind="field").pack(anchor="w", pady=(0, 5))
+        columns = ("TP / FP / FN", "查准率", "召回率", "AP50", "AP50–95")
+        headings = ("类别",) + tuple(f"{prefix} {column}".strip() for prefix in prefixes for column in columns)
+        table = Table(page.body, headings, (138,) + (95, 77, 77, 70, 76) * len(prefixes))
+        table.pack(fill="both", expand=True)
+        rows = []
+        for index, name in enumerate(self._runs[0].classes):
+            row = [name]
+            for run in self._runs:
+                metric = run.class_metrics[index]
+                row.extend((" / ".join(map(str, metric.counts)), format_percent(metric.counts.precision),
+                            format_percent(metric.counts.recall), format_percent(metric.ap50),
+                            format_percent(metric.ap50_95)))
+            rows.append(row)
+        table.set_rows(rows)
 
     def _show_rows(self, *_):
         selected = self.filter.get()
@@ -337,8 +445,29 @@ class EvaluationPage(Page):
         item = self._images.get(key)
         self.preview_title.configure(text=key or "四宫格预览")
         self.enlarge_button.configure(state="normal" if item else "disabled")
+        sample = self._review_samples.get(key)
+        self.edit_button.configure(state="normal" if sample and sample.image_size else "disabled")
         message = "" if item else self._skipped.get(key, "选择图片查看评估结果。")
         self.preview.show(item, self.result, message)
+
+    def _edit_sample(self):
+        keys = self.table.selected_keys()
+        sample = self._review_samples.get(keys[0]) if keys else None
+        if sample and self._result_project is not None:
+            self.host.annotate_evaluation_sample(self._result_project, sample, self.result.classes,
+                                                 standalone=self._use_folder)
+
+    def return_from_annotation(self):
+        keys = self.table.selected_keys()
+        sample = self._review_samples.get(keys[0]) if keys else None
+        if sample is None:
+            return
+        try:
+            changed = file_digest(sample.label_path) != sample.label_digest
+        except OSError:
+            changed = True
+        if changed:
+            self.host.notice("标签已修改。当前显示上次评估结果，重新运行可更新指标。")
 
     def _enlarge(self):
         if self.preview.item is None:
@@ -355,7 +484,7 @@ class EvaluationPage(Page):
     def export(self):
         if self.result is None or self.host.busy:
             return
-        result = self.result
+        result, runs = self.result, self._runs
         folder = filedialog.askdirectory(parent=self, title="选择评估报告保存位置", initialdir=str(result.root.parent))
         if not folder:
             return
@@ -371,8 +500,10 @@ class EvaluationPage(Page):
             self.open_button.pack(side="right", padx=(0, 5))
             self.host.notice(f"评估报告已保存到 {path}")
 
+        export = (partial(export_model_comparison, runs, destination) if len(runs) == 2
+                  else partial(export_evaluation, result, destination))
         self.host.start_job("导出测试结果", lambda progress, cancelled:
-                            export_evaluation(result, destination, progress=progress, cancelled=cancelled), finish, notify=True)
+                            export(progress=progress, cancelled=cancelled), finish, notify=True)
 
     def _open_report(self):
         if self.report_path is not None:

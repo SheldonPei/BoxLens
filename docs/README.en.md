@@ -48,7 +48,7 @@ py -m venv .venv
 BoxLens uses Simplified Chinese in its desktop menus. The labels below match what you see in the app.
 
 > [!TIP]
-> Choose **Open YAML (打开 YAML)** for an existing `data.yaml`. To start a new dataset, choose **Open Folder (打开文件夹)** and select a folder containing `images/` and `classes.txt`. BoxLens creates the label file when you save the first annotation.
+> Choose **Open YAML (打开 YAML)** for an existing `data.yaml`. To start a dataset, select **New (新建)**, pick the images, and enter one class per line. You can also open a folder containing `images/` and `classes.txt`.
 
 For later launches, double-click `run-boxlens.cmd` or pass the dataset folder or `data.yaml` path to `python -m boxlens`.
 
@@ -67,13 +67,16 @@ BoxLens supports Ultralytics YOLO detection checkpoints (`.pt`) and exported ONN
 
 | Stage | What you can do | Output |
 | :--- | :--- | :--- |
+| **Extract video frames** | Import videos in bulk and sample by time or frame count | JPG / PNG images |
 | **Annotate** | Draw boxes or review proposals from a `.pt` or `.onnx` model | YOLO `.txt` labels |
-| **Audit** | Find missing labels, malformed rows, and duplicates. Preview batch changes | CSV audit report and reversible label edits |
+| **Audit** | Find missing labels, malformed rows, exact duplicates, and visually similar images | CSV audit report and reversible label edits |
 | **Split** | Create train, val, and test sets by ratio, seed, and group | `data.yaml` and `split_manifest.csv` |
 | **Train** | Set the device, epochs, and hyperparameters. Follow the run in Task Center | `best.pt`, `last.pt`, and `results.csv` |
 | **Evaluate** | Compare four views and filter for false positives or negatives | Per-image PNGs and CSV / JSON reports |
 
 ## Workflow
+
+To start from video, open **Dataset → Video Frames (数据集 → 视频截帧)**. Add files or a folder (including its subfolders), set the sampling interval and image format, choose an output folder, and select **Start (开始截帧)**. You can do this before opening a dataset. The queue shows each video’s status. Canceling keeps any fully written images, which you can add to a dataset with **New (新建)**.
 
 <details>
 <summary>Open the step-by-step guide</summary>
@@ -97,6 +100,12 @@ train/camera-b/0001.jpg,video-b
 ```
 
 </details>
+
+- In test-set evaluation, **Go to Annotation (去标注)** opens the selected error for editing. **Back to Evaluation (返回评估)** restores the selected image and filter. Run evaluation again after correcting the labels.
+- Class metrics include precision, recall, AP50, and AP50–95. Select a second model to evaluate the same test images and export both reports with `comparison.csv`.
+- **Similarity Detection (相似度检测)** can find exact copies with SHA-256, resized or lightly changed images with pHash, structural similarity with SSIM, or similar color distributions with color histograms. Adjust the threshold and open results directly in the annotation page.
+- Use **Training History (训练历史)** to reopen runs from an output folder. An interrupted run can resume from a `last.pt` that still has optimizer state. The current run and training history both support fixed-size ONNX export.
+- **Stratify by Class (按类别分层)** balances class coverage while keeping CSV groups together. Use **Check Cross-Split Near Duplicates (检查跨集近重复)** after generating the split preview.
 
 ## Model repositories and app updates
 

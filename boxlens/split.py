@@ -12,8 +12,10 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
 import yaml
+from PIL import Image
 
-from .data import Cancelled, Dataset, Sample, image_signature
+from .data import Cancelled, Dataset, Sample, _IMAGE_SUFFIXES, _read_names, image_signature
+from .inference import read_sample_image
 
 
 SPLITS = ("train", "val", "test")
@@ -75,7 +77,8 @@ def _quotas(count: int, ratios: tuple[int, ...]) -> list[int]:
     return counts
 
 
-def plan_split(dataset: Dataset, ratios=(80, 10, 10), seed=42, groups=None, include_unreviewed=True) -> SplitPlan:
+def plan_split(dataset: Dataset, ratios=(80, 10, 10), seed=42, groups=None, include_unreviewed=True, *,
+               stratify=False, cancelled=None) -> SplitPlan:
     ratios = tuple(ratios)
     if len(ratios) != 3 or any(type(ratio) is not int or ratio < 0 for ratio in ratios):
         raise ValueError("请填写三个非负整数比例。")
@@ -85,6 +88,8 @@ def plan_split(dataset: Dataset, ratios=(80, 10, 10), seed=42, groups=None, incl
     eligible = []
     excluded = []
     for sample in sorted(dataset.samples, key=lambda item: item.key.casefold()):
+        if cancelled and cancelled():
+            raise Cancelled("划分已取消。")
         if sample.image_size is None:
             excluded.append((sample.key, "图片无法读取"))
         elif sample.label_state == "invalid" or any(issue.code == "pair_collision" for issue in sample.issues):
@@ -97,7 +102,7 @@ def plan_split(dataset: Dataset, ratios=(80, 10, 10), seed=42, groups=None, incl
         raise ValueError(f"可用样本只有 {len(eligible)} 张，每个启用的集合至少需要一张。")
     rng = random.Random(seed)
     quotas = _quotas(len(eligible), ratios)
-    if groups is None:
+    if groups is None and not stratify:
         rng.shuffle(eligible)
         entries = []
         start = 0
@@ -106,28 +111,228 @@ def plan_split(dataset: Dataset, ratios=(80, 10, 10), seed=42, groups=None, incl
             start += size
         return SplitPlan(tuple(entries), tuple(excluded))
 
-    groups_by_key = {key.casefold(): value for key, value in groups.items()}
+    groups_by_key = {key.casefold(): value for key, value in (groups or {}).items()}
     grouped = defaultdict(list)
     missing = 0
     for sample in eligible:
         name = groups_by_key.get(sample.key.casefold(), "")
-        if not name:
+        if not name and groups is not None:
             missing += 1
         grouped[(bool(name), name or sample.key)].append(sample)
     if len(grouped) < len(enabled):
         raise ValueError(f"只有 {len(grouped)} 个可分配的组，每个启用的集合至少需要一组。")
     ordered = list(grouped.items())
     rng.shuffle(ordered)
-    ordered.sort(key=lambda group: -len(group[1]))
+    profiles = {}
+    totals, opportunities = Counter(), Counter()
+    if stratify:
+        for key, samples in ordered:
+            profile = Counter(class_id for sample in samples for class_id in {box.class_id for box in sample.boxes})
+            profiles[key] = profile
+            totals.update(profile)
+            opportunities.update(profile.keys())
+        ordered.sort(key=lambda group: (min((opportunities[c] for c in profiles[group[0]]), default=float("inf")),
+                                        -len(group[1])))
+    else:
+        ordered.sort(key=lambda group: -len(group[1]))
     entries = []
     actual = [0, 0, 0]
-    for position, ((named, name), samples) in enumerate(ordered):
+    class_counts = [Counter() for _ in SPLITS]
+    for position, (key, samples) in enumerate(ordered):
+        if cancelled and cancelled():
+            raise Cancelled("划分已取消。")
+        named, name = key
         empty = [index for index in enabled if not actual[index]]
         choices = empty if len(ordered) - position == len(empty) else enabled
-        index = max(choices, key=lambda item: (quotas[item] - actual[item], -item))
+        if stratify:
+            profile = profiles[key]
+            fitting = [item for item in choices if actual[item] + len(samples) <= quotas[item]]
+            choices = fitting or choices
+
+            def score(item):
+                coverage = sum(1 / opportunities[c] for c in profile if not class_counts[item][c])
+                balance = sum(min(size, max(0, totals[c] * ratios[item] / 100 - class_counts[item][c]))
+                              / totals[c] for c, size in profile.items())
+                return coverage, balance, quotas[item] - actual[item], -item
+
+            index = max(choices, key=score)
+            class_counts[index].update(profile)
+        else:
+            index = max(choices, key=lambda item: (quotas[item] - actual[item], -item))
         actual[index] += len(samples)
         entries.extend(Assignment(sample, SPLITS[index], name if named else "") for sample in samples)
     return SplitPlan(tuple(entries), tuple(excluded), missing)
+
+
+def find_split_duplicates(entries, *, progress=None, cancelled=None, limit=500):
+    """Find cross-split pairs with similar image structure and colors."""
+    # At distance 6 or less, at least one of the seven bands must match.
+    bands = ((0, 1023), *((offset, 511) for offset in range(10, 64, 9)))
+    indexes = defaultdict(lambda: defaultdict(list))
+    fingerprints, pairs, skipped = [], [], []
+    for entry in entries:
+        if cancelled and cancelled():
+            raise Cancelled("近重复检查已取消。")
+        if progress:
+            progress(len(fingerprints) + len(skipped), len(entries), entry.sample.key)
+        try:
+            with read_sample_image(entry.sample) as image, image.convert("L") as gray:
+                with gray.resize((9, 8), Image.Resampling.LANCZOS) as resized:
+                    pixels = list(resized.get_flattened_data() if hasattr(resized, "get_flattened_data")
+                                  else resized.getdata())
+                with image.resize((8, 8), Image.Resampling.LANCZOS) as thumb:
+                    colors = thumb.tobytes()
+                ratio = image.width / image.height
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+            skipped.append((entry.sample.key, str(error)))
+            continue
+        fingerprint = 0
+        for row in range(8):
+            for col in range(8):
+                index = row * 9 + col
+                fingerprint = (fingerprint << 1) | (pixels[index] > pixels[index + 1])
+        keys = tuple((offset, (fingerprint >> offset) & mask) for offset, mask in bands)
+        candidates = set()
+        for key in keys:
+            for split, matches in indexes[key].items():
+                if split != entry.split:
+                    candidates.update(matches)
+        for index in sorted(candidates):
+            if cancelled and cancelled():
+                raise Cancelled("近重复检查已取消。")
+            previous, other_hash, other_colors, other_ratio = fingerprints[index]
+            distance = (fingerprint ^ other_hash).bit_count()
+            if (distance <= 6 and abs(ratio - other_ratio) <= .05 * max(ratio, other_ratio)
+                    and sum(abs(a - b) for a, b in zip(colors, other_colors)) <= 12 * len(colors)):
+                pairs.append((previous, entry, distance))
+                if len(pairs) >= limit:
+                    return tuple(pairs), tuple(skipped), True
+        for key in keys:
+            indexes[key][entry.split].append(len(fingerprints))
+        fingerprints.append((entry, fingerprint, colors, ratio))
+    return tuple(pairs), tuple(skipped), False
+
+
+
+def find_similar_images(samples, *, method="phash", threshold=6, progress=None, cancelled=None, limit=1000):
+    """Find similar image pairs with exact, perceptual hash, SSIM, or color-histogram matching."""
+    if method not in {"exact", "phash", "ssim", "histogram"}:
+        raise ValueError("不支持的相似度算法。")
+    if method == "phash" and not 0 <= threshold <= 64:
+        raise ValueError("感知哈希阈值必须在 0 到 64 之间。")
+    if method != "phash" and not 0 <= threshold <= 100:
+        raise ValueError("相似度阈值必须在 0 到 100 之间。")
+
+    samples = tuple(samples)
+    fingerprints, skipped, pairs = [], [], []
+    for done, sample in enumerate(samples, 1):
+        if cancelled and cancelled():
+            raise Cancelled("相似度检测已取消。")
+        if progress:
+            progress(done - 1, len(samples), sample.key)
+        try:
+            if method == "exact":
+                if sample.image_signature != image_signature(sample.image_path):
+                    raise ValueError("图片在数据集扫描后发生变化，请重新扫描。")
+                fingerprint = hashlib.sha256(sample.image_path.read_bytes()).digest()
+            else:
+                with read_sample_image(sample) as image:
+                    image = image.resize((64, 64), Image.Resampling.LANCZOS)
+                    if method == "phash":
+                        gray = image.convert("L").resize((9, 8), Image.Resampling.LANCZOS)
+                        pixels = list(gray.get_flattened_data() if hasattr(gray, "get_flattened_data") else gray.getdata())
+                        fingerprint = sum((pixels[row * 9 + col] > pixels[row * 9 + col + 1]) << (row * 8 + col)
+                                          for row in range(8) for col in range(8))
+                    elif method == "ssim":
+                        gray = image.convert("L")
+                        fingerprint = tuple(gray.get_flattened_data() if hasattr(gray, "get_flattened_data") else gray.getdata())
+                    else:
+                        pixels = image.convert("RGB").resize((16, 16), Image.Resampling.LANCZOS)
+                        fingerprint = tuple(tuple(pixel) for pixel in (pixels.get_flattened_data()
+                                                                  if hasattr(pixels, "get_flattened_data")
+                                                                  else pixels.getdata()))
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+            skipped.append((sample.key, str(error)))
+            fingerprints.append(None)
+            continue
+        for index, previous in enumerate(fingerprints):
+            if previous is None:
+                continue
+            if method == "exact":
+                if fingerprint != previous:
+                    continue
+                score = 100.0
+            elif method == "phash":
+                score = float((fingerprint ^ previous).bit_count())
+                if score > threshold:
+                    continue
+            elif method == "ssim":
+                left, right = fingerprint, previous
+                mean_left, mean_right = sum(left) / len(left), sum(right) / len(right)
+                variance_left = sum((value - mean_left) ** 2 for value in left) / len(left)
+                variance_right = sum((value - mean_right) ** 2 for value in right) / len(right)
+                covariance = sum((a - mean_left) * (b - mean_right) for a, b in zip(left, right)) / len(left)
+                score = ((2 * mean_left * mean_right + 6.5025) * (2 * covariance + 58.5225) /
+                         ((mean_left ** 2 + mean_right ** 2 + 6.5025) * (variance_left + variance_right + 58.5225))) * 100
+                if score < threshold:
+                    continue
+            else:
+                score = 100 * sum(1 - sum(abs(a - b) for a, b in zip(left, right)) / (3 * 255)
+                                   for left, right in zip(fingerprint, previous)) / len(fingerprint)
+                if score < threshold:
+                    continue
+            pairs.append((samples[index], sample, score))
+            if len(pairs) >= limit:
+                return tuple(pairs), tuple(skipped), True
+        fingerprints.append(fingerprint)
+    return tuple(pairs), tuple(skipped), False
+
+
+def create_dataset(images, classes, destination: Path, *, progress=None, cancelled=None) -> Path:
+    """Copy supported images into a new, immediately labelable YOLO folder."""
+    classes = _read_names(list(classes))
+    sources = tuple(dict.fromkeys(Path(image).resolve() for image in images))
+    destination = Path(destination).absolute()
+    if not sources or not destination.parent.is_dir():
+        raise ValueError("请选择图片和已存在的上级目录。")
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(f"数据集目录已存在：{destination}")
+    if any(len(name.splitlines()) != 1 for name in classes):
+        raise ValueError("每行只能填写一个类别名称。")
+    if len({name.casefold() for name in classes}) != len(classes):
+        raise ValueError("类别名称不能重复。")
+    used = set()
+    with TemporaryDirectory(prefix=".boxlens-create-", dir=destination.parent) as temporary:
+        stage = Path(temporary) / "dataset"
+        (stage / "images").mkdir(parents=True)
+        (stage / "labels").mkdir()
+        (stage / "classes.txt").write_text("\n".join(classes) + "\n", encoding="utf-8")
+        for index, source in enumerate(sources):
+            if cancelled and cancelled():
+                raise Cancelled("数据集创建已取消。")
+            if source.suffix.lower() not in _IMAGE_SUFFIXES or not source.is_file():
+                raise ValueError(f"请选择支持的图片文件：{source}")
+            if progress:
+                progress(index, len(sources), source.name)
+            stem = source.stem
+            suffix = 2
+            while stem.casefold() in used:
+                stem = f"{source.stem}_{suffix}"
+                suffix += 1
+            used.add(stem.casefold())
+            copied = stage / "images" / f"{stem}{source.suffix}"
+            shutil.copyfile(source, copied)
+            try:
+                with Image.open(copied) as picture:
+                    picture.load()
+            except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+                raise ValueError(f"无法读取图片 {source.name}：{error}") from error
+        if cancelled and cancelled():
+            raise Cancelled("数据集创建已取消。")
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError(f"数据集目录已存在：{destination}")
+        stage.rename(destination)
+    return destination
 
 
 def _export_paths(entries):

@@ -9,7 +9,8 @@ try {
     }
     $Distribution = 'dist'
     $BuildArgs = @('-m', 'PyInstaller', '--noconfirm', '--windowed', '--onedir', '--name', 'BoxLens',
-                   '--collect-data', 'customtkinter', '--hidden-import', 'pystray._win32')
+                   '--collect-data', 'customtkinter', '--collect-data', 'imageio_ffmpeg',
+                   '--hidden-import', 'pystray._win32')
     if ($IncludeAI) {
         $env:YOLO_OFFLINE = 'true'
         $env:YOLO_AUTOINSTALL = 'false'

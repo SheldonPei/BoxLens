@@ -279,6 +279,7 @@ class AnnotationPage(Page):
         self.previous_button.pack(side="right")
         panels = button(self.header, "面板 ▾", lambda: self.workspace.menu(panels), kind="flat", width=67)
         panels.pack(side="right", padx=(0, 5))
+        self.return_button = button(self.header, "返回评估", None, kind="flat", width=77)
 
         bar = card(self.body)
         bar.pack(fill="x", pady=(0, 11))

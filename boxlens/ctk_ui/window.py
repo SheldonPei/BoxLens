@@ -13,11 +13,11 @@ import customtkinter as ctk
 from PIL import ImageTk
 
 from ..data import Cancelled, file_digest, image_signature, refresh_sample_label, scan_dataset
-from ..evaluation import EvaluationResult
 from ..operations import OperationResult, export_batch, history, plan_edit, restore_operation, write_in_place
-from ..split import export_dataset
+from ..split import create_dataset, export_dataset
 from ..state import Project, load_negatives, save_negatives
 from ..training import TrainingResult
+from ..video import FrameExport
 from .activity import DesktopNotifications, Jobs
 from .ai import AIPage
 from .annotation import AnnotationPage
@@ -25,16 +25,17 @@ from .common import (
     COLORS, PAGE_INSET,
     Page, Table, button, card, color, configure_tables, dialog, entry, font, frame, label,
 )
-from .evaluation import EvaluationPage
+from .evaluation import EvaluationPage, EvaluationSession
 from .github import ModelCatalogPage
 from .graphics import brand_image, icon
 from .pages import BatchPage, OverviewPage, QualityPage, SplitPage, operation_name, plan_caption, preview_rows
 from .settings import SettingsWindow
 from .training import TrainingPage
+from .video import VideoPage
 
 
 NAVIGATION = (
-    ("数据集", (("overview", "项目概览"), ("annotation", "手工标注"), ("quality", "数据质检"),
+    ("数据集", (("overview", "项目概览"), ("video", "视频截帧"), ("annotation", "手工标注"), ("quality", "数据质检"),
               ("batch", "批量操作"), ("split", "数据集划分"))),
     ("模型", (("ai", "AI 标注"), ("training", "模型训练"), ("evaluation", "测试集评估"), ("models", "模型库"))),
 )
@@ -58,6 +59,8 @@ class MainWindow(ctk.CTk):
         self.brand_photo = ImageTk.PhotoImage(brand_image(), master=self)
         self.iconphoto(True, self.brand_photo)
         self.dataset, self.project = None, None
+        self._only_split = None
+        self._evaluation_origin = None
         self.duplicates = False
         self.last_location = str(Path.home())
         self.trusted_checkpoints = set()
@@ -166,19 +169,22 @@ class MainWindow(ctk.CTk):
         self.yaml_opener.grid(row=0, column=5, padx=(0, 8), pady=10)
         self.paths_opener = button(top, "自定义路径…", self.choose_paths, kind="flat", width=94)
         self.paths_opener.grid(row=0, column=6, padx=(0, PAGE_INSET), pady=10)
-        frame(top, fg_color=COLORS["line"], height=1).grid(row=1, column=0, columnspan=7, sticky="ew")
+        self.create_button = button(top, "新建…", self.choose_new_dataset, width=73)
+        self.create_button.grid(row=0, column=7, padx=(0, PAGE_INSET), pady=10)
+        frame(top, fg_color=COLORS["line"], height=1).grid(row=1, column=0, columnspan=8, sticky="ew")
         self.container = frame(self, fg_color=COLORS["base"])
         self.container.grid(row=1, column=1, sticky="nsew")
         self.container.grid_columnconfigure(0, weight=1)
         self.container.grid_rowconfigure(0, weight=1)
         self.pages = {
             key: page(self.container, self)
-            for key, page in (("overview", OverviewPage), ("annotation", AnnotationPage),
+            for key, page in (("overview", OverviewPage), ("video", VideoPage), ("annotation", AnnotationPage),
                               ("quality", QualityPage), ("batch", BatchPage), ("split", SplitPage),
                               ("ai", AIPage), ("training", TrainingPage), ("evaluation", EvaluationPage),
                               ("models", ModelCatalogPage))
         }
         self.annotation = self.pages["annotation"]
+        self.annotation.return_button.configure(command=self.return_to_evaluation)
         self.active_page = None
         self.cover = frame(self.container, fg_color=COLORS["base"])
         waiting = card(self.cover)
@@ -236,6 +242,9 @@ class MainWindow(ctk.CTk):
         return self.jobs.current is not None
 
     def show_page(self, key):
+        if self._evaluation_origin and self.active_page == "annotation" and key != "annotation":
+            self.return_to_evaluation(page=key)
+            return
         if self.active_page:
             self.pages[self.active_page].grid_forget()
             self.navigation[self.active_page].configure(fg_color="transparent", text_color=COLORS["text"], font=font(13))
@@ -349,10 +358,13 @@ class MainWindow(ctk.CTk):
         elif isinstance(value, OperationResult):
             detail = f"已处理 {value.applied:,} 项 · 失败 {value.failed:,} 项 · 未处理 {value.pending:,} 项"
             status = "部分完成" if value.failed or value.pending else status
+        elif isinstance(value, FrameExport):
+            status, detail = value.status, value.summary
         elif isinstance(value, TrainingResult):
             detail = f"{value.epochs_completed} 轮 · {value.directory}"
-        elif isinstance(value, EvaluationResult):
-            detail = f"已评估 {len(value.images):,} 张 · 跳过 {len(value.skipped):,} 张"
+        elif isinstance(value, EvaluationSession):
+            run = value.runs[0]
+            detail = f"{len(value.runs)} 个模型 · 已评估 {len(run.images):,} 张 · 跳过 {len(run.skipped):,} 张"
         elif isinstance(value, Path):
             detail = str(value)
         self.notice(f"{title}  ·  {detail}")
@@ -442,28 +454,83 @@ class MainWindow(ctk.CTk):
         button(page.header, "取消", window.destroy, kind="flat", width=56).pack(side="right", padx=(0, 7))
         window.grab_set()
 
+    def choose_new_dataset(self):
+        if self.busy or not self.annotation.discard_if_confirmed():
+            return
+        window = dialog(self, "新建 YOLO 数据集", "600x410")
+        page = Page(window, "新建 YOLO 数据集")
+        page.pack(fill="both", expand=True)
+        images = ()
+        selected = tk.StringVar(window, value="未选择图片")
+        image_row = frame(page.body)
+        image_row.pack(fill="x", pady=(0, 10))
+        entry(image_row, textvariable=selected, state="readonly", width=1).pack(side="left", fill="x", expand=True)
+
+        def choose_images():
+            nonlocal images
+            paths = filedialog.askopenfilenames(parent=window, initialdir=self.last_location,
+                                                 filetypes=[("图片", "*.png *.jpg *.jpeg *.bmp")])
+            if paths:
+                images = paths
+                selected.set(f"已选择 {len(paths):,} 张图片")
+
+        button(image_row, "选择图片…", choose_images, width=105).pack(side="left", padx=(8, 0))
+        label(page.body, "类别名称，每行一个", kind="field").pack(anchor="w", pady=(0, 5))
+        categories = ctk.CTkTextbox(page.body, fg_color=COLORS["panel"], border_width=1, border_color=COLORS["line"])
+        categories.pack(fill="both", expand=True)
+
+        def submit():
+            names = tuple(line.strip() for line in categories.get("1.0", "end").splitlines() if line.strip())
+            if not images or not names:
+                messagebox.showwarning("新建数据集", "请选择图片并填写至少一个类别。", parent=window)
+                return
+            destination = self._destination("", root=Path(self.last_location) / "yolo-dataset", parent=window)
+            if destination is not None:
+                window.destroy()
+                self.start_job("新建数据集", lambda progress, stop:
+                               create_dataset(images, names, destination, progress=progress, cancelled=stop),
+                               self.open_path, notify=True)
+
+        button(page.header, "创建…", submit, kind="primary", width=80).pack(side="right")
+        window.grab_set()
+
     def open_path(self, path):
         self._open_project(Project(Path(path)))
 
-    def _open_project(self, project):
+    def _open_project(self, project, *, focus_path=None, only_split=None):
         if self.busy or not self.annotation.discard_if_confirmed():
             return
 
         def finish(dataset):
+            sample = next((item for item in dataset.samples if item.image_path == focus_path), None)
+            if focus_path is not None and sample is None:
+                self.notice("当前数据集中找不到评估图片。")
+                return
+            origin = self._evaluation_origin
+            if sample and origin is None and self.project:
+                current = self.annotation.current_sample
+                origin = (self.project, self._only_split, self.duplicates, self.last_location,
+                          current.key if current else None)
+            self._evaluation_origin = origin if sample else None
             self.project = project
+            self._only_split = only_split
             self.duplicates = False
             self.last_location = str(dataset.root)
-            self._set_dataset(dataset)
+            self._set_dataset(dataset, sample.key if sample else None)
+            if sample:
+                self._show_evaluation_annotation()
+                return
             self.show_page("overview")
+            self.annotation.return_button.pack_forget()
             self.notice(f"已打开 {len(dataset.samples):,} 张图片")
 
-        self._scan(project, False, finish)
+        self._scan(project, False, finish, only_split=only_split)
 
-    def _scan(self, project, duplicates, finish, *, verify_images=False):
+    def _scan(self, project, duplicates, finish, *, verify_images=False, only_split=None):
         directory = project.state_dir(self.state_root / "projects")
         self.start_job("扫描数据集", lambda progress, stop:
                        scan_dataset(project.source, **project.scan_options(), negatives=load_negatives(directory),
-                                    find_duplicates=duplicates, verify_images=verify_images,
+                                    find_duplicates=duplicates, verify_images=verify_images, only_split=only_split,
                                     progress=progress, cancelled=stop), finish)
 
     def _state_dir(self):
@@ -483,11 +550,51 @@ class MainWindow(ctk.CTk):
         if self.project and not self.busy and self.annotation.discard_if_confirmed():
             if duplicates is not None:
                 self.duplicates = duplicates
-            self._scan(self.project, self.duplicates, self._set_dataset, verify_images=verify_images)
+            self._scan(self.project, self.duplicates, self._set_dataset, verify_images=verify_images,
+                       only_split=self._only_split)
 
     def show_issue(self, issue):
         if issue.sample_key and self.annotation.focus_sample(issue.sample_key, issue.line):
             self.show_page("annotation")
+
+    def annotate_evaluation_sample(self, project, sample, classes, *, standalone):
+        if self.busy:
+            return
+        if self.dataset and self.dataset.classes == classes:
+            current = next((item for item in self.dataset.samples if item.image_path == sample.image_path
+                            and item.label_path == sample.label_path), None)
+            if current:
+                if self.annotation.focus_sample(current.key):
+                    self._show_evaluation_annotation()
+                return
+        self._open_project(project, focus_path=sample.image_path, only_split=None if standalone else "test")
+
+    def _show_evaluation_annotation(self):
+        self.annotation.return_button.pack(side="right", padx=(0, 4))
+        self.show_page("annotation")
+
+    def return_to_evaluation(self, *, page="evaluation"):
+        if self.busy or not self.annotation.discard_if_confirmed():
+            return
+
+        def finish():
+            self.annotation.return_button.pack_forget()
+            self.show_page(page)
+            if page == "evaluation":
+                self.pages["evaluation"].return_from_annotation()
+
+        if self._evaluation_origin is None:
+            finish()
+            return
+        project, only_split, duplicates, location, key = self._evaluation_origin
+
+        def restore(dataset):
+            self._evaluation_origin = None
+            self.project, self._only_split, self.duplicates, self.last_location = project, only_split, duplicates, location
+            self._set_dataset(dataset, key)
+            finish()
+
+        self._scan(project, duplicates, restore, only_split=only_split)
 
     def save_annotation(self, sample, boxes, resolve_invalid=False, *, focus_key=None):
         if not self.project or self.busy:
@@ -527,19 +634,20 @@ class MainWindow(ctk.CTk):
 
         return self.start_job("更新复核状态", work, lambda updated: self._set_dataset(updated, sample.key))
 
-    def _destination(self, suffix):
-        root = self.dataset.root
-        parent = filedialog.askdirectory(parent=self, title="选择输出目录的上级文件夹", initialdir=str(root.parent))
-        if not parent:
+    def _destination(self, suffix, *, root=None, parent=None):
+        root = root or self.dataset.root
+        parent = parent or self
+        folder = filedialog.askdirectory(parent=parent, title="选择输出目录的上级文件夹", initialdir=str(root.parent))
+        if not folder:
             return None
-        name = simpledialog.askstring("新建输出目录", "输入新目录的名称", initialvalue=root.name + suffix, parent=self)
+        name = simpledialog.askstring("新建输出目录", "输入新目录的名称", initialvalue=root.name + suffix, parent=parent)
         if not name or not name.strip():
             return None
         name = name.strip()
         if name in {".", ".."} or any(char in name for char in '<>:"/\\|?*') or name.endswith("."):
             self.report_error("请输入有效的 Windows 目录名称。")
             return None
-        return Path(parent) / name
+        return Path(folder) / name
 
     def _can_export(self):
         if self.busy or not self.dataset:
@@ -589,7 +697,7 @@ class MainWindow(ctk.CTk):
             detail = f"已处理 {result.applied:,} 项 · 失败 {result.failed:,} 项 · 未处理 {result.pending:,} 项"
             messagebox.showwarning("操作未全部完成", detail + "\n\n" + "\n".join(result.messages[:5]), parent=self)
         if self.project:
-            self._scan(self.project, self.duplicates, self._set_dataset)
+            self._scan(self.project, self.duplicates, self._set_dataset, only_split=self._only_split)
 
     def show_history(self):
         if not self.project:

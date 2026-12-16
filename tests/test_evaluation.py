@@ -8,7 +8,7 @@ import pytest
 
 from boxlens import evaluation
 from boxlens.data import Cancelled, scan_dataset
-from boxlens.evaluation_report import comparison_image, export_evaluation
+from boxlens.evaluation_report import comparison_image, export_evaluation, export_model_comparison
 from boxlens.inference import ImagePrediction, Prediction, PredictionSet
 from boxlens.split import Assignment, export_dataset
 
@@ -43,7 +43,7 @@ def result(tmp_path, monkeypatch):
     def fake_inference(model, samples, **options):
         assert model.name == "checkpoint.pt"
         assert {sample.key for sample in samples} == {"test/detail.png", "test/negative.png"}
-        assert options["confidence"] == .25
+        assert options["confidence"] == .001
         return PredictionSet(("defect", "part", "extra"), tuple(
             ImagePrediction(sample, (duplicate, wrong_class, correct, too_far, unexpected_class)
                             if sample.key.endswith("detail.png") else (correct,)) for sample in samples
@@ -65,6 +65,35 @@ def test_evaluation_counts_duplicates_wrong_classes_and_low_overlap(result):
     assert len(negative.false_positives) == 1 and not negative.false_negatives
     assert set(dict(result.skipped)) == {"test/invalid.png", "test/missing.png"}
     assert result.counts == (1, 5, 1)
+
+
+def test_model_comparison_exports_both_runs_and_rejects_mismatched_samples(result, tmp_path):
+    second = replace(result, options=replace(result.options, model=Path("second.pt")))
+    evaluation.verify_comparable(result, second)
+    with pytest.raises(ValueError, match="相同"):
+        evaluation.verify_comparable(result, replace(second, images=second.images[:1]))
+    report = export_model_comparison((result, second), tmp_path / "comparison")
+    with (report / "comparison.csv").open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert [row["report"] for row in rows] == ["model-a", "model-b"]
+    assert (report / "model-a/class_metrics.csv").is_file()
+    assert (report / "model-b/class_metrics.csv").is_file()
+
+
+def test_average_precision_includes_predictions_below_review_threshold(tmp_path, monkeypatch):
+    (tmp_path / "classes.txt").write_text("part\nunused\n", encoding="utf-8")
+    write_sample(tmp_path, "", "part", "0 .5 .5 .2 .2\n")
+    dataset = scan_dataset(tmp_path)
+    guess = Prediction(0, .1, .5, .5, .2, .2)
+    monkeypatch.setattr(evaluation, "predict_dataset", lambda model, samples, **options:
+                        PredictionSet(("part",), tuple(ImagePrediction(sample, (guess,)) for sample in samples)))
+    scored = evaluation.evaluate_dataset(dataset, evaluation.EvaluationOptions(tmp_path / "local.pt"), standalone=True)
+
+    assert scored.counts == (0, 0, 1)
+    assert scored.map50 == pytest.approx(1)
+    assert scored.map50_95 == pytest.approx(1)
+    assert scored.class_metrics[0].counts == (0, 0, 1)
+    assert scored.class_metrics[1].ap50 is None
 
 
 def test_scanning_only_test_accepts_an_unavailable_training_path(tmp_path):

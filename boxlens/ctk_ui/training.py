@@ -13,8 +13,13 @@ from tkinter import filedialog
 import customtkinter as ctk
 
 from ..data import Cancelled
-from ..training import OPTIMIZERS, TrainingOptions, find_training_yaml, train_detector
-from .common import COLORS, NumberEntry, Page, button, card, check, color, combo, entry, font, frame, label, open_local_path, segmented
+from ..training import (
+    OPTIMIZERS, TrainingOptions, export_onnx, find_training_yaml, list_training_runs, resume_options, train_detector,
+)
+from .common import (
+    COLORS, NumberEntry, Page, Table, button, card, check, color, combo, dialog, entry, font, frame, label,
+    open_local_path, segmented,
+)
 
 
 @dataclass(frozen=True)
@@ -133,6 +138,8 @@ class _Monitor(ctk.CTkFrame):
         self.use_best.grid(row=1, column=0, sticky="ew", padx=(0, 4), pady=(8, 0))
         self.evaluate_best = button(artifacts, "跑测试集  →", page._evaluate_best)
         self.evaluate_best.grid(row=1, column=1, sticky="ew", padx=(4, 0), pady=(8, 0))
+        self.export_model = button(artifacts, "导出 ONNX…", lambda: page._export_model(page._best_path))
+        self.export_model.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
 
 
 class TrainingPage(Page):
@@ -167,6 +174,8 @@ class TrainingPage(Page):
         self.cancel_button.grid_remove()
         self.run_button = button(self.header, "开始训练", self._start, kind="primary", width=100)
         self.run_button.grid(row=0, column=2)
+        self.history_button = button(self.header, "训练历史…", self._show_history, width=94)
+        self.history_button.grid(row=0, column=3, padx=(8, 0))
 
         form = card(self.body)
         form.grid(row=0, column=0, sticky="nsew")
@@ -355,6 +364,9 @@ class TrainingPage(Page):
         except (ValueError, RuntimeError) as error:
             self.host.report_error(str(error))
             return
+        self._start_training(options)
+
+    def _start_training(self, options):
         if not self.host.confirm_checkpoint(options.weights):
             return
 
@@ -370,7 +382,7 @@ class TrainingPage(Page):
         self._messages.clear()
         self._write_activity()
         self._show_progress(0, options.epochs)
-        self._status.set("正在启动训练")
+        self._status.set("正在恢复训练" if options.resume_run else "正在启动训练")
 
         def work(progress, cancelled):
             def update(done, total, message):
@@ -382,7 +394,8 @@ class TrainingPage(Page):
             except Exception as error:
                 return error
 
-        if self.host.start_job("训练目标检测模型", work, self._finish, notify=True, blocking=False):
+        title = "断点续训" if options.resume_run else "训练目标检测模型"
+        if self.host.start_job(title, work, self._finish, notify=True, blocking=False):
             if self._stop is not None:
                 self._poll_id = self.after(65, self._poll_progress)
         else:
@@ -527,6 +540,79 @@ class TrainingPage(Page):
         self._monitor.open_metrics.configure(state="normal" if self._metrics_path is not None else "disabled")
         self._monitor.use_best.configure(state="normal" if self._best_path is not None else "disabled")
         self._monitor.evaluate_best.configure(state="normal" if self._best_path is not None else "disabled")
+        self._monitor.export_model.configure(state="normal" if self._best_path is not None else "disabled")
+
+    def _show_history(self):
+        if self.host.busy:
+            return
+        output = self._path_values["output"].get().strip()
+        if not output or not Path(output).is_dir():
+            output = filedialog.askdirectory(parent=self, title="选择训练输出的上级目录")
+        if not output:
+            return
+        try:
+            runs = list_training_runs(Path(output))
+        except (OSError, ValueError) as error:
+            self.host.report_error(str(error))
+            return
+        window = dialog(self, "训练历史", "880x475")
+        page = Page(window, "训练历史")
+        page.pack(fill="both", expand=True)
+        label(page.body, output, kind="caption", anchor="w").pack(fill="x", pady=(0, 7))
+        table = Table(page.body, ("运行目录", "轮次", "设备", "最佳权重", "检查点"), (210, 85, 85, 115, 115),
+                      empty="此目录下暂无 BoxLens 训练记录")
+        table.pack(fill="both", expand=True)
+        table.set_rows((run.directory.name, f"{run.completed} / {run.epochs or '—'}", run.device,
+                        run.best.name if run.best else "—", run.last.name if run.last else "—") for run in runs)
+
+        def select():
+            keys = table.selected_keys()
+            return runs[keys[0]] if keys else None
+
+        def resume():
+            run = select()
+            if run is None:
+                return
+            try:
+                options = resume_options(run)
+            except ValueError as error:
+                self.host.report_error(str(error))
+                return
+            window.destroy()
+            self._start_training(options)
+
+        def use(action):
+            run = select()
+            if run is not None:
+                action(run)
+
+        for name, action in (
+            ("打开目录", lambda run: self._open(run.directory)),
+            ("指标 CSV", lambda run: self._open(run.metrics)),
+            ("导出 ONNX…", lambda run: self._export_model(run.best or run.last, parent=window)),
+        ):
+            button(page.header, name, lambda callback=action: use(callback), width=86).pack(side="right", padx=(0, 5))
+        button(page.header, "断点续训", resume, kind="primary", width=87).pack(side="right", padx=(0, 5))
+        if runs:
+            table.select(0)
+
+    def _export_model(self, weights, *, parent=None):
+        if weights is None or self.host.busy or not self.host.confirm_checkpoint(weights):
+            return
+        try:
+            image_size = self._number("imgsz")
+        except (ValueError, RuntimeError) as error:
+            self.host.report_error(str(error))
+            return
+        destination = filedialog.asksaveasfilename(parent=parent or self, title=f"导出固定输入 {image_size} × {image_size} ONNX",
+                                                   initialfile=weights.with_suffix(".onnx").name,
+                                                   initialdir=str(weights.parent), defaultextension=".onnx",
+                                                   filetypes=[("ONNX 模型", "*.onnx")])
+        if destination:
+            self.host.start_job("导出 ONNX", lambda progress, stop:
+                                export_onnx(weights, Path(destination), image_size=image_size, progress=progress,
+                                            cancelled=stop),
+                                lambda path: self.host.notice(f"已导出 ONNX · {path}"), notify=True)
 
     def _open(self, path):
         if path is None:
