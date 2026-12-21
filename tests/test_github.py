@@ -65,6 +65,38 @@ def test_stable_and_prerelease_comparison_across_pages(monkeypatch):
     assert "page=2" in calls[1][0].full_url
 
 
+def test_desktop_update_checks_the_official_repository(monkeypatch, tmp_path):
+    from boxlens import __version__
+    from boxlens.desktop_utilities import COMMANDS
+    from boxlens.github import DEFAULT_UPDATE_REPOSITORY
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    settings = tmp_path / "BoxLens" / "BoxLens" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"update_repository": REPO, "model_repository": REPO,
+                                    "include_prereleases": True}), encoding="utf-8")
+    defaults = COMMANDS["settings.defaults"]({}, None, None)
+    assert defaults["updateRepository"] == DEFAULT_UPDATE_REPOSITORY
+    assert defaults["modelRepository"] == REPO
+    assert defaults["includePrereleases"]
+
+    base = f"https://github.com/{DEFAULT_UPDATE_REPOSITORY}/releases/tag"
+    stable = f"v{__version__}"
+    preview = "v999.0.0-rc.1"
+    entries = [release(stable, html_url=f"{base}/{stable}"),
+               release(preview, html_url=f"{base}/{preview}", prerelease=True)]
+    calls = network(monkeypatch, entries, entries)
+    check = COMMANDS["settings.update"]
+    default = check({}, lambda _event: None, None)
+    requested = check({"repository": REPO, "includePrereleases": True}, lambda _event: None, None)
+    assert default["repository"] == requested["repository"] == DEFAULT_UPDATE_REPOSITORY
+    assert default["update"].tag == stable and not default["update"].newer
+    assert requested["update"].tag == preview and requested["update"].newer
+    assert [request.full_url for request, _ in calls] == [
+        f"https://api.github.com/repos/{DEFAULT_UPDATE_REPOSITORY}/releases?per_page=100&page=1",
+    ] * 2
+
+
 @pytest.mark.parametrize("error,code", [
     ([], "no_release"),
     (HTTPError("https://api.github.com", 404, "", {}, None), "repository"),

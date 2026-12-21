@@ -165,8 +165,9 @@ class ModelCatalogPage(Page):
         self.local_status.pack(fill="x", pady=(0, 7))
         self.download_button = button(actions, "下载模型…", self.download, kind="primary")
         self.ai_button = button(actions, "用于 AI 标注  →", lambda: self.use("ai"))
+        self.recognition_button = button(actions, "用于模型识别  →", lambda: self.use("recognition"))
         self.training_button = button(actions, "用于训练  →", lambda: self.use("training"))
-        for widget in (self.download_button, self.ai_button, self.training_button):
+        for widget in (self.download_button, self.ai_button, self.recognition_button, self.training_button):
             widget.pack(fill="x", pady=(0, 6))
         self.asset_name = label(inspector, kind="section", anchor="nw", justify="left", wraplength=210)
         self.asset_name.pack(fill="x", padx=16, pady=(13, 5))
@@ -275,6 +276,7 @@ class ModelCatalogPage(Page):
         trainable = local is not None and local.suffix.lower() == ".pt"
         self.download_button.configure(state="normal" if item else "disabled")
         self.ai_button.configure(state="normal" if local else "disabled")
+        self.recognition_button.configure(state="normal" if trainable else "disabled")
         self.training_button.configure(state="normal" if trainable else "disabled")
         self.asset_name.configure(text=item.name if item else "未选择模型")
         self.asset_details.configure(text=f"版本  {item.tag}\n大小  {_size(item.size)}\n"

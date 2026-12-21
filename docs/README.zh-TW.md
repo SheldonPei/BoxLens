@@ -27,21 +27,23 @@
 
 ## 介面預覽
 
-| 手動標註 | 測試集評估 |
+| 工作台首頁 | 手動標註 |
 | :---: | :---: |
-| [<img src="assets/boxlens-annotation.webp" alt="手動標註工作台，可在畫布上編輯齒輪的偵測框" width="420">](assets/boxlens-annotation.webp) | [<img src="assets/boxlens-evaluation.webp" alt="評估四宮格分別顯示真實標註、正確偵測、誤判與漏檢" width="420">](assets/boxlens-evaluation.webp) |
+| [<img src="assets/boxlens-desktop.webp" alt="Vue 和 Electron 工作台首頁，右側顯示齒輪偵測範例" width="420">](assets/boxlens-desktop.webp) | [<img src="assets/boxlens-desktop-annotation.webp" alt="手動標註工作台，可在畫布上編輯齒輪的偵測框" width="420">](assets/boxlens-desktop-annotation.webp) |
 
-<sub>點選截圖可查看原始尺寸。評估圖使用示範預測。<a href="https://commons.wikimedia.org/wiki/File:Gears-686316.jpg">齒輪素材 · TheDigitalArtist / CC0</a></sub>
+<sub>點選截圖可查看原始尺寸。<a href="https://commons.wikimedia.org/wiki/File:Gears-686316.jpg">齒輪素材 · TheDigitalArtist / CC0</a></sub>
 
 ## 快速開始
 
-在 Windows 11 安裝 Git 與 64 位元 Python 3.11 或更新版本，並在 PowerShell 執行下列指令。
+在 Windows 11 安裝 Git、64 位元 Python 3.11 或更新版本，以及 Node.js 22.12 或更新版本，並在 PowerShell 執行下列指令。
 
 ```powershell
 git clone https://github.com/SheldonPei/BoxLens.git
 cd BoxLens
 py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .
+npm.cmd --prefix desktop ci
+npm.cmd --prefix desktop run build
 .\.venv\Scripts\python.exe -m boxlens
 ```
 
@@ -62,6 +64,8 @@ BoxLens 桌面選單使用簡體中文，下文括號中是介面顯示的名稱
 ```
 
 支援 Ultralytics YOLO 物件偵測權重（`.pt`）與匯出的 ONNX 偵測模型（`.onnx`）。在 AI 標註頁可調整信賴度、NMS IoU 和輸入尺寸，逐張檢查候選框，並對應不同的類別名稱。固定輸入尺寸的 ONNX 模型會使用匯出時的尺寸。請使用自行訓練或可信來源的 PyTorch 權重。
+
+開啟「模型 → 模型辨識（模型识别）」，選擇可信的 YOLO 偵測或分割 `.pt` 權重。無須開啟資料集，即可批次辨識影像，或預覽本機影片、預設攝影機、主顯示器與 RTSP/HTTP(S) 串流。可按檔名、類別及狀態篩選影像結果，按兩下即可放大檢視。辨識時可查看物件數、耗時和處理速度。
 
 ## 功能一覽
 
@@ -119,14 +123,14 @@ train/camera-b/0001.jpg,video-b
 
 ## 開發與建置
 
-桌面介面使用 CustomTkinter 與 pywinstyles 套用 Windows 視窗樣式。
+桌面介面使用 Vue + Electron，透過標準輸入和輸出呼叫本機 Python 工作程序。執行 `npm.cmd --prefix desktop run dev` 可開啟支援介面熱更新的開發視窗。
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,legacy]"
 .\.venv\Scripts\python.exe -m pytest -q
 .\build-boxlens.ps1
 ```
 
-標準套件的執行檔為 `dist/BoxLens/BoxLens.exe`。安裝 AI 相依套件後，執行 `.\build-boxlens.ps1 -IncludeAI` 可建置包含推論與訓練執行環境的 `dist/ai/BoxLens/BoxLens.exe`。裝置支援取決於安裝的 PyTorch 版本。移動時請保留整個 `BoxLens` 資料夾。
+x64 套件的執行檔為 `dist/BoxLens-win32-x64/BoxLens.exe`。安裝 AI 相依套件後，執行 `.\build-boxlens.ps1 -IncludeAI` 可將推論與訓練執行環境打包到 `dist/ai/BoxLens-win32-x64`。裝置支援取決於安裝的 PyTorch 版本。移動時請保留整個資料夾。安裝 `.[legacy]` 後可用 `python -m boxlens --qt` 開啟舊版 Qt 介面。
 
 [簡體中文設計文件](superpowers/specs/2026-12-08-visual-detection-toolkit-design.md) · [Apache 2.0 授權](../LICENSE)

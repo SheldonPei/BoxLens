@@ -10,3 +10,5 @@ dist/
 *.spec
 *.pt
 *.onnx
+desktop/node_modules/
+desktop/renderer/

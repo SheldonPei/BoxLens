@@ -170,6 +170,113 @@ def test_ai_review_controls_stay_available_at_the_minimum_window_size(window):
     assert page.skipped_button.winfo_ismapped()
 
 
+def test_overview_environment_check_shows_cuda_and_can_refresh(window, monkeypatch):
+    from boxlens.environment import EnvironmentCheck
+
+    checks = []
+
+    def inspect(*, progress, cancelled):
+        assert not cancelled()
+        checks.append(True)
+        progress(1, 1, "CUDA")
+        return (EnvironmentCheck("CUDA", "warning", "当前 PyTorch 为 CPU 版。"),)
+
+    monkeypatch.setattr("boxlens.ctk_ui.environment.check_environment", inspect)
+    window.geometry("1010x650")
+    window.show_page("overview")
+    window.update()
+    page = window.pages["overview"]
+    assert page.environment_button.winfo_ismapped()
+    panel = page.environment
+    assert panel.winfo_ismapped()
+    assert panel.winfo_toplevel() is window
+    assert panel.table.tree.item("0", "values") == ("CUDA", "待检测", "")
+    page.environment_button.invoke()
+    _until(window, lambda: not window.busy)
+    assert panel.table.tree.item("0", "values") == ("CUDA", "注意", "当前 PyTorch 为 CPU 版。")
+    panel.table.select("CUDA")
+    window.update()
+    assert "CPU 版" in panel.detail.get("1.0", "end")
+    page.environment_button.invoke()
+    _until(window, lambda: not window.busy)
+    assert len(checks) == 2
+
+
+def test_sidebar_support_opens_compact_qr_only_on_click(window, monkeypatch):
+    opened = []
+    monkeypatch.setattr("boxlens.ctk_ui.window.webbrowser.open", lambda url: opened.append(url) or True)
+    window.geometry("1010x650")
+    window.update()
+    support, repository, settings = window.sponsor_button, window.repository_button, window.settings_button
+    assert all(item.winfo_ismapped() for item in (support, repository, settings))
+    assert support.winfo_rooty() < repository.winfo_rooty() < settings.winfo_rooty()
+    assert window.sponsor_window is None
+    repository.invoke()
+    assert opened == ["https://github.com/SheldonPei/BoxLens"]
+    support.invoke()
+    popup = window.sponsor_window
+    _until(window, popup.winfo_viewable)
+    assert popup.winfo_width() < window.winfo_width() // 3
+    support.invoke()
+    assert window.sponsor_window is popup
+    popup.destroy()
+
+
+def test_recognition_live_stop_keeps_the_preview_and_releases_the_task(window, tmp_path, monkeypatch):
+    from threading import Event
+
+    from boxlens.recognition import LiveFrame
+
+    model_path = tmp_path / "recognize.pt"
+    model_path.touch()
+    allow_result = Event()
+    released = Event()
+    confirmed = []
+
+    class Model:
+        task = "segment"
+        names = {0: "工件"}
+
+        def __init__(self, path):
+            self.path = path
+
+        def live_frames(self, kind, source, options, stopped, *, preview):
+            from time import sleep
+
+            assert (kind, source, options.mode) == ("camera", 0, "auto")
+            try:
+                preview(Image.new("RGB", (32, 32), "blue"))
+                while not stopped() and not allow_result.wait(.01):
+                    pass
+                if stopped():
+                    return
+                yield LiveFrame(Image.new("RGB", (32, 32)), 3.0, (), "cpu")
+                while not stopped():
+                    sleep(.01)
+            finally:
+                released.set()
+
+    monkeypatch.setattr("boxlens.ctk_ui.recognition.RecognitionModel", Model)
+    monkeypatch.setattr(window, "confirm_checkpoint", lambda path: confirmed.append(path) or True)
+    window.use_model(model_path, "recognition")
+    page = window.pages["recognition"]
+    _until(window, lambda: page.model is not None)
+    assert confirmed == [model_path]
+    assert window.active_page == "recognition"
+    page.source_buttons[2].invoke()
+    _until(window, lambda: page._raw_photo is not None)
+    assert page._photo is None
+    allow_result.set()
+    _until(window, lambda: page._photo is not None)
+    page.stop_button.invoke()
+    _until(window, lambda: not window.busy)
+    assert released.is_set()
+    assert page._photo is not None
+    assert page.stop_button.cget("state") == "disabled"
+    assert page.source_buttons[2].cget("state") == "normal"
+    assert window.jobs.entries[0][:2] == ("识别 · 摄像头", "已取消")
+
+
 def test_test_set_page_previews_and_exports_a_completed_run(window, tmp_path, monkeypatch):
     import csv
 

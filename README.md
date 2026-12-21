@@ -27,21 +27,25 @@
 
 ## 界面预览
 
-| 手工标注 | 测试集评估 |
-| :---: | :---: |
-| [<img src="docs/assets/boxlens-annotation.webp" alt="手工标注工作台，画布上可编辑齿轮检测框" width="420">](docs/assets/boxlens-annotation.webp) | [<img src="docs/assets/boxlens-evaluation.webp" alt="评估四宫格，分别显示真实标注、正确检出、误检和漏检" width="420">](docs/assets/boxlens-evaluation.webp) |
+在首页打开内置齿轮示例，即可查看和编辑随示例提供的 YOLO 标签。
 
-<sub>点击截图查看原图。评估图使用演示预测。<a href="https://commons.wikimedia.org/wiki/File:Gears-686316.jpg">齿轮素材 · TheDigitalArtist / CC0</a></sub>
+| 工作台首页 | 手工标注 |
+| :---: | :---: |
+| [<img src="docs/assets/boxlens-desktop.webp" alt="Vue 和 Electron 工作台首页，右侧显示齿轮检测示例" width="420">](docs/assets/boxlens-desktop.webp) | [<img src="docs/assets/boxlens-desktop-annotation.webp" alt="手工标注工作台，画布上可编辑齿轮检测框" width="420">](docs/assets/boxlens-desktop-annotation.webp) |
+
+<sub>点击截图查看原图。<a href="https://commons.wikimedia.org/wiki/File:Gears-686316.jpg">齿轮素材 · TheDigitalArtist / CC0</a></sub>
 
 ## 在 Windows 上运行
 
-在 Windows 11 上安装 Git 和 64 位 Python 3.11 或更新版本。在 PowerShell 中运行以下命令。
+在 Windows 11 上安装 Git、64 位 Python 3.11 或更新版本，以及 Node.js 22.12 或更新版本。在 PowerShell 中运行以下命令。
 
 ```powershell
 git clone https://github.com/SheldonPei/BoxLens.git
 cd BoxLens
 py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .
+npm.cmd --prefix desktop ci
+npm.cmd --prefix desktop run build
 .\.venv\Scripts\python.exe -m boxlens
 ```
 
@@ -61,6 +65,8 @@ py -m venv .venv
 
 支持 Ultralytics YOLO Detection 的 `.pt` 和其导出的 `.onnx` 检测模型。AI 页可调整置信度、NMS IoU 和推理尺寸，预览每张图片的候选框，在类别映射中处理名称不同的类别。带固定输入尺寸的 ONNX 模型使用导出时的输入尺寸。PyTorch 检查点应来自自己的训练或可信来源。
 
+打开「模型 → 模型识别」，选择可信的 YOLO 检测或分割 `.pt` 权重。无需打开数据集，即可批量识别图片，或预览本地视频、默认摄像头、主显示器和 RTSP/HTTP(S) 视频流。实时页面并排显示原画和最近识别结果，本地视频按原时间轴播放。图片结果可按文件名、类别与状态筛选，双击可查看大图。识别时可查看目标数、耗时和吞吐，并随时停止。设备选 `auto` 时，有可用 CUDA 就使用 NVIDIA GPU。选择 `cuda:0` 需要在 BoxLens 的运行环境安装 CUDA 版 PyTorch 和 TorchVision。
+
 ## 功能一览
 
 | 环节 | 可以做什么 | 产物 |
@@ -70,6 +76,7 @@ py -m venv .venv
 | **质检** | 查缺标、异常行和重复图片；通过 SHA-256、感知哈希、SSIM 或颜色直方图检测相似图片 | 质检 CSV、可恢复的标签改动 |
 | **划分** | 按比例、随机种子和分组划分 train / val / test | `data.yaml` 和 `split_manifest.csv` |
 | **训练** | 配置设备、轮次与超参数，从任务中心跟踪运行 | `best.pt`、`last.pt`、`results.csv` |
+| **模型识别** | 试跑 YOLO 检测和分割权重 | 图片结果、实时预览与统计 |
 | **评估** | 查看四宫格，筛选误检或漏检 | 逐图对照 PNG、CSV / JSON 报告 |
 
 ## 使用流程
@@ -117,14 +124,14 @@ train/camera-b/0001.jpg,video-b
 
 ## 开发和构建
 
-桌面界面使用 CustomTkinter 和 pywinstyles 适配 Windows 窗口外观。
+桌面界面使用 Vue + Electron，通过标准输入和输出调用本地 Python 工作进程。运行 `npm.cmd --prefix desktop run dev` 可启动支持界面热更新的开发窗口。
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,legacy]"
 .\.venv\Scripts\python.exe -m pytest -q
 .\build-boxlens.ps1
 ```
 
-标准目录包入口为 `dist/BoxLens/BoxLens.exe`。安装 AI 依赖后，运行 `.\build-boxlens.ps1 -IncludeAI` 可生成含推理与训练运行时的 `dist/ai/BoxLens/BoxLens.exe`，设备能力取决于所安装的 PyTorch 版本。移动时请保留对应的整个 `BoxLens` 目录。
+x64 目录包入口为 `dist/BoxLens-win32-x64/BoxLens.exe`。安装 AI 依赖后，运行 `.\build-boxlens.ps1 -IncludeAI` 可将推理与训练运行时打包到 `dist/ai/BoxLens-win32-x64`，设备能力取决于所安装的 PyTorch 版本。移动时请保留整个目录。旧版 Qt 界面可在安装 `.[legacy]` 后使用 `python -m boxlens --qt` 启动。
 
 [制作文档](docs/superpowers/specs/2026-12-08-visual-detection-toolkit-design.md) · [Apache 2.0 许可证](LICENSE)

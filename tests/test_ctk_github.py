@@ -112,12 +112,15 @@ def test_catalog_reuses_download_receipt_and_rejects_changed_file(ui, tmp_path, 
     assert downloaded.read_bytes() == DATA
     assert page.training_button.cget("state") == "normal"
     page.training_button.invoke()
-    assert host.used == [(downloaded, "training")]
+    assert page.recognition_button.cget("state") == "normal"
+    page.recognition_button.invoke()
+    assert host.used == [(downloaded, "training"), (downloaded, "recognition")]
 
     page.view.select(1)
     page.download_button.invoke()
     assert page.ai_button.cget("state") == "normal"
     assert page.training_button.cget("state") == "disabled"
+    assert page.recognition_button.cget("state") == "disabled"
 
     reopened = github.ModelCatalogPage(root, host)
     reopened.refresh()
@@ -125,7 +128,7 @@ def test_catalog_reuses_download_receipt_and_rejects_changed_file(ui, tmp_path, 
     assert host.used[-1] == (downloaded, "ai")
     downloaded.write_bytes(b"changed")
     reopened.ai_button.invoke()
-    assert len(host.used) == 2 and host.errors
+    assert len(host.used) == 3 and host.errors
     assert reopened.ai_button.cget("state") == "disabled"
 
     host.settings["model_repository"] = "next/project"

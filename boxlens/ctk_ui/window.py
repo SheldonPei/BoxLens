@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+from importlib.resources import files
 import json
 import os
 import sys
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog
+import webbrowser
 
 import customtkinter as ctk
-from PIL import ImageTk
+from PIL import Image, ImageTk
 
 from ..data import Cancelled, file_digest, image_signature, refresh_sample_label, scan_dataset
+from ..github import DEFAULT_UPDATE_REPOSITORY
 from ..operations import OperationResult, export_batch, history, plan_edit, restore_operation, write_in_place
 from ..split import create_dataset, export_dataset
 from ..state import Project, load_negatives, save_negatives
@@ -29,6 +32,7 @@ from .evaluation import EvaluationPage, EvaluationSession
 from .github import ModelCatalogPage
 from .graphics import brand_image, icon
 from .pages import BatchPage, OverviewPage, QualityPage, SplitPage, operation_name, plan_caption, preview_rows
+from .recognition import RecognitionPage, RecognitionRun
 from .settings import SettingsWindow
 from .training import TrainingPage
 from .video import VideoPage
@@ -37,7 +41,8 @@ from .video import VideoPage
 NAVIGATION = (
     ("数据集", (("overview", "项目概览"), ("video", "视频截帧"), ("annotation", "手工标注"), ("quality", "数据质检"),
               ("batch", "批量操作"), ("split", "数据集划分"))),
-    ("模型", (("ai", "AI 标注"), ("training", "模型训练"), ("evaluation", "测试集评估"), ("models", "模型库"))),
+    ("模型", (("ai", "AI 标注"), ("recognition", "模型识别"), ("training", "模型训练"),
+            ("evaluation", "测试集评估"), ("models", "模型库"))),
 )
 
 
@@ -65,6 +70,7 @@ class MainWindow(ctk.CTk):
         self.last_location = str(Path.home())
         self.trusted_checkpoints = set()
         self.settings_window = self.activity_window = None
+        self.sponsor_window = None
         self.activity_table = None
         self.jobs = Jobs(self)
         self.notifications = DesktopNotifications()
@@ -180,7 +186,7 @@ class MainWindow(ctk.CTk):
             key: page(self.container, self)
             for key, page in (("overview", OverviewPage), ("video", VideoPage), ("annotation", AnnotationPage),
                               ("quality", QualityPage), ("batch", BatchPage), ("split", SplitPage),
-                              ("ai", AIPage), ("training", TrainingPage), ("evaluation", EvaluationPage),
+                              ("ai", AIPage), ("recognition", RecognitionPage), ("training", TrainingPage), ("evaluation", EvaluationPage),
                               ("models", ModelCatalogPage))
         }
         self.annotation = self.pages["annotation"]
@@ -210,32 +216,45 @@ class MainWindow(ctk.CTk):
     def _build_navigation(self):
         sidebar = frame(self, fg_color=COLORS["panel"], width=198)
         sidebar.grid(row=0, column=0, rowspan=3, sticky="nsew")
-        sidebar.pack_propagate(False)
+        sidebar.grid_propagate(False)
+        sidebar.grid_columnconfigure(0, weight=1)
+        sidebar.grid_rowconfigure(1, weight=1)
         frame(sidebar, width=1, fg_color=COLORS["line"]).place(relx=1, relheight=1, anchor="ne")
+
         brand = frame(sidebar)
-        brand.pack(fill="x", padx=17, pady=(15, 24))
+        brand.grid(row=0, column=0, sticky="ew", padx=17, pady=(15, 12))
         self.brand = ctk.CTkImage(brand_image(), size=(33, 33))
         label(brand, image=self.brand).pack(side="left")
         label(brand, "框镜 BoxLens", font=font(16, "bold")).pack(side="left", padx=9)
 
+        pages_frame = frame(sidebar)
+        pages_frame.grid(row=1, column=0, sticky="nsew")
         self.navigation = {}
         for group, pages in NAVIGATION:
-            label(sidebar, group, kind="caption").pack(anchor="w", padx=22, pady=(0, 5))
+            label(pages_frame, group, kind="caption").pack(anchor="w", padx=22, pady=(0, 5))
             for key, name in pages:
-                control = self._nav_button(sidebar, key, name, lambda value=key: self.show_page(value))
-                control.pack(fill="x", padx=12, pady=2)
+                control = self._nav_button(pages_frame, key, name, lambda value=key: self.show_page(value))
+                control.pack(fill="x", padx=12)
                 self.navigation[key] = control
-            frame(sidebar, height=13).pack(fill="x")
+            frame(pages_frame, height=7).pack(fill="x")
 
-        button_row = frame(sidebar)
-        button_row.pack(side="bottom", fill="x", padx=12, pady=(0, 13))
-        frame(button_row, height=1, fg_color=COLORS["line"]).pack(fill="x", padx=3, pady=(0, 9))
-        self._nav_button(button_row, "settings", "设置", self.show_settings).pack(fill="x")
+        links = frame(sidebar)
+        links.grid(row=2, column=0, sticky="ew", padx=12, pady=(4, 3))
+        self.sponsor_button = self._nav_button(links, "sponsor", "支持一下", self.show_sponsor)
+        self.sponsor_button.pack(fill="x")
+        self.repository_button = self._nav_button(links, "repository", "GitHub 仓库", self.open_repository)
+        self.repository_button.pack(fill="x")
+
+        footer = frame(sidebar)
+        footer.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 13))
+        frame(footer, height=1, fg_color=COLORS["line"]).pack(fill="x", padx=3, pady=(0, 9))
+        self.settings_button = self._nav_button(footer, "settings", "设置", self.show_settings)
+        self.settings_button.pack(fill="x")
 
     @staticmethod
     def _nav_button(parent, key, name, command):
-        return button(parent, name, command, kind="flat", anchor="w", height=36, width=166,
-                      image=icon(key, 17, COLORS["muted"]), font=font(13), border_spacing=10)
+        return button(parent, name, command, kind="flat", anchor="w", height=34, width=166,
+                      image=icon(key, 17, COLORS["muted"]), font=font(13), border_spacing=6)
 
     @property
     def busy(self):
@@ -302,6 +321,38 @@ class MainWindow(ctk.CTk):
             return
         self.settings_window = SettingsWindow(self)
 
+    def open_repository(self):
+        try:
+            if webbrowser.open(f"https://github.com/{DEFAULT_UPDATE_REPOSITORY}"):
+                return
+        except (OSError, webbrowser.Error):
+            pass
+        self.report_error("无法打开 BoxLens 仓库，请检查默认浏览器设置。")
+
+    def show_sponsor(self):
+        if self.sponsor_window and self.sponsor_window.winfo_exists():
+            self.sponsor_window.lift()
+            return
+        try:
+            with files("boxlens").joinpath("assets", "sponsor.jpg").open("rb") as source, Image.open(source) as image:
+                code = image.crop((280, 136, 880, 736))
+        except OSError:
+            self.report_error("无法读取赞赏图，请检查 BoxLens 安装文件是否完整。")
+            return
+        width, height = 220, 240
+        scale = self._get_window_scaling()
+        popup_width = round((width + 12) * scale)
+        popup_height = round((height + 36) * scale)
+        left = max(0, min(self.sponsor_button.winfo_rootx(), self.winfo_screenwidth() - popup_width))
+        top = max(0, min(self.sponsor_button.winfo_rooty() - popup_height, self.winfo_screenheight() - popup_height))
+        window = self.sponsor_window = dialog(self, "赞助", f"{width}x{height}+{left}+{top}")
+        window.resizable(False, False)
+        picture = card(window)
+        picture.pack(pady=(10, 6))
+        label(picture, image=ctk.CTkImage(code, size=(180, 180))).pack(padx=2, pady=2)
+        button(window, "关闭", window.destroy, width=76, height=30).pack()
+        window.bind("<Escape>", lambda _event: window.destroy())
+
     def notice(self, message):
         self.status.configure(text=str(message))
 
@@ -362,6 +413,8 @@ class MainWindow(ctk.CTk):
             status, detail = value.status, value.summary
         elif isinstance(value, TrainingResult):
             detail = f"{value.epochs_completed} 轮 · {value.directory}"
+        elif isinstance(value, RecognitionRun):
+            status, detail = value.status, value.summary
         elif isinstance(value, EvaluationSession):
             run = value.runs[0]
             detail = f"{len(value.runs)} 个模型 · 已评估 {len(run.images):,} 张 · 跳过 {len(run.skipped):,} 张"
@@ -760,6 +813,9 @@ class MainWindow(ctk.CTk):
         elif purpose == "ai":
             self.pages["ai"].set_model(path)
             self.show_page("ai")
+        elif purpose == "recognition":
+            self.show_page("recognition")
+            self.pages["recognition"].set_model(path)
         elif purpose == "evaluation":
             page = self.pages["evaluation"]
             if data_yaml is not None:

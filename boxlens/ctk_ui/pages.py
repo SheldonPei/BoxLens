@@ -16,6 +16,7 @@ from .common import (
     COLORS, ISSUE_NAMES, SPLIT_NAMES, NumberEntry, Page, Table,
     button, card, check, choose_files, combo, dialog, entry, font, frame, label,
 )
+from .environment import EnvironmentPanel
 from .graphics import dataset_art, icon
 
 
@@ -50,8 +51,13 @@ def preview_rows(plan):
 class OverviewPage(Page):
     def __init__(self, parent, host):
         super().__init__(parent, "项目概览")
+        self.environment_button = button(self.header, "环境检测",
+                                         lambda: self.environment.run(self.environment_button), width=98)
+        self.environment_button.pack(side="right")
+        self.body.grid_columnconfigure(0, weight=1)
+        self.body.grid_rowconfigure(1, weight=2)
         self.welcome = frame(self.body)
-        self.welcome.pack(fill="both", expand=True)
+        self.welcome.grid(row=0, column=0, sticky="ew")
         hero = card(self.welcome, fg_color=COLORS["selected"], corner_radius=12)
         hero.pack(fill="x")
         hero.grid_columnconfigure(0, weight=1)
@@ -82,6 +88,8 @@ class OverviewPage(Page):
                    anchor="w", border_spacing=3, font=font(15, "bold")).pack(fill="x", padx=12, pady=(10, 2))
             label(tile, description, kind="caption", anchor="w").pack(fill="x", padx=15, pady=(0, 12))
 
+        self.environment = EnvironmentPanel(self.body, host)
+        self.environment.grid(row=1, column=0, pady=(16, 0), sticky="nsew")
         self.summary = frame(self.body)
         stats = frame(self.summary)
         stats.pack(fill="x", pady=(0, 15))
@@ -131,8 +139,9 @@ class OverviewPage(Page):
             self.splits[key].pack(side="right")
 
     def set_dataset(self, dataset):
-        self.welcome.pack_forget()
-        self.summary.pack(fill="both", expand=True)
+        self.welcome.grid_remove()
+        self.body.grid_rowconfigure(0, weight=3)
+        self.summary.grid(row=0, column=0, sticky="nsew")
         counts, images, splits = Counter(), Counter(), Counter()
         labeled = negatives = 0
         for sample in dataset.samples:

@@ -27,21 +27,23 @@
 
 ## Screenshots
 
-| Annotation workspace | Test-set evaluation |
+| Workbench home | Annotation workspace |
 | :---: | :---: |
-| [<img src="assets/boxlens-annotation.webp" alt="Manual annotation workspace with editable bounding boxes around gears" width="420">](assets/boxlens-annotation.webp) | [<img src="assets/boxlens-evaluation.webp" alt="Four panels showing ground truth, true positives, false positives, and false negatives" width="420">](assets/boxlens-evaluation.webp) |
+| [<img src="assets/boxlens-desktop.webp" alt="Vue and Electron workbench home with a sample gear dataset" width="420">](assets/boxlens-desktop.webp) | [<img src="assets/boxlens-desktop-annotation.webp" alt="Manual annotation workspace with editable bounding boxes around gears" width="420">](assets/boxlens-desktop-annotation.webp) |
 
-<sub>Select a screenshot to see it at full size. Evaluation uses sample predictions. <a href="https://commons.wikimedia.org/wiki/File:Gears-686316.jpg">Gear artwork by TheDigitalArtist / CC0</a></sub>
+<sub>Select a screenshot to see it at full size. <a href="https://commons.wikimedia.org/wiki/File:Gears-686316.jpg">Gear artwork by TheDigitalArtist / CC0</a></sub>
 
 ## Quick start
 
-On Windows 11, install Git and 64-bit Python 3.11 or later. Run these commands in PowerShell.
+On Windows 11, install Git, 64-bit Python 3.11 or later, and Node.js 22.12 or later. Run these commands in PowerShell.
 
 ```powershell
 git clone https://github.com/SheldonPei/BoxLens.git
 cd BoxLens
 py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .
+npm.cmd --prefix desktop ci
+npm.cmd --prefix desktop run build
 .\.venv\Scripts\python.exe -m boxlens
 ```
 
@@ -62,6 +64,8 @@ Install the CPU builds of PyTorch and TorchVision and the BoxLens AI dependencie
 ```
 
 BoxLens supports Ultralytics YOLO detection checkpoints (`.pt`) and exported ONNX detection models (`.onnx`). In AI Annotation, you can adjust confidence, NMS IoU, and input size, review proposals per image, and match classes with different names. Fixed-shape ONNX models use the input size set at export. Use PyTorch checkpoints from your own training or a source you trust.
+
+Open **Model → Model Recognition (模型 → 模型识别)** and select a trusted YOLO detection or segmentation `.pt` checkpoint. You can run batches of images or preview results from a local video, the default camera, the primary display, or an RTSP/HTTP(S) stream without opening a dataset. Filter image results by filename, class, or status and double-click a result to enlarge it. Check counts, latency, and throughput as the job runs.
 
 ## Capabilities
 
@@ -119,14 +123,14 @@ Toggle Windows task notifications under **Settings → General (设置 → 常�
 
 ## Development and builds
 
-The desktop interface uses CustomTkinter and pywinstyles for Windows window styling.
+The desktop interface uses Vue and Electron. It talks to a local Python worker over standard input and output. Run `npm.cmd --prefix desktop run dev` to open a development window with hot reload.
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,legacy]"
 .\.venv\Scripts\python.exe -m pytest -q
 .\build-boxlens.ps1
 ```
 
-The standard build entry point is `dist/BoxLens/BoxLens.exe`. With the AI dependencies installed, run `.\build-boxlens.ps1 -IncludeAI` to build `dist/ai/BoxLens/BoxLens.exe` with inference and training runtimes. Device support depends on the installed PyTorch version. Keep the entire `BoxLens` folder together when moving the build.
+The x64 build entry point is `dist/BoxLens-win32-x64/BoxLens.exe`. With the AI dependencies installed, run `.\build-boxlens.ps1 -IncludeAI` to bundle inference and training runtimes into `dist/ai/BoxLens-win32-x64`. Device support depends on the installed PyTorch version. Keep the full directory together when moving the build. To open the previous Qt interface, install `.[legacy]` and run `python -m boxlens --qt`.
 
 [Design notes in Simplified Chinese](superpowers/specs/2026-12-08-visual-detection-toolkit-design.md) · [Apache 2.0 license](../LICENSE)

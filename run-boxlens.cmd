@@ -6,4 +6,9 @@ if not exist ".venv\Scripts\pythonw.exe" (
   pause
   exit /b 1
 )
+if not exist "desktop\renderer\index.html" (
+  echo Build the renderer first: npm --prefix desktop ci ^&^& npm --prefix desktop run build
+  pause
+  exit /b 1
+)
 start "" ".venv\Scripts\pythonw.exe" -m boxlens %*
